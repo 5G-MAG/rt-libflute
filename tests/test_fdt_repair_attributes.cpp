@@ -179,6 +179,26 @@ TEST(RepairAttributeTest, DateTimeAcrossTheCalendarsEdges)
     EXPECT_EQ(start_of("2100-03-01T00:00:00Z"), at(4107542400));   // 2100 is not a leap year
 }
 
+TEST(RepairAttributeTest, TwentyFourHoursIsTheEndOfTheDay)
+{
+    // XML Schema Part 2: 24:00:00 is the same instant as 00:00:00 of the next day.
+    EXPECT_EQ(start_of("2026-12-01T24:00:00Z"), at(1796126400 - 43200 + 86400));
+    EXPECT_EQ(start_of("2026-12-01T24:00:00Z"), start_of("2026-12-02T00:00:00Z"));
+    EXPECT_EQ(start_of("2026-12-31T24:00:00Z"), start_of("2027-01-01T00:00:00Z"));
+    EXPECT_FALSE(start_of("2026-12-01T24:00:01Z").has_value());
+    EXPECT_FALSE(start_of("2026-12-01T24:01:00Z").has_value());
+    EXPECT_FALSE(start_of("2026-12-01T24:00:00.5Z").has_value());
+}
+
+TEST(RepairAttributeTest, AnInstantTheClockCannotRepresentIsIgnoredNotWrapped)
+{
+    EXPECT_FALSE(start_of("2300-01-01T00:00:00Z").has_value());
+    EXPECT_FALSE(start_of("1600-01-01T00:00:00Z").has_value());
+    EXPECT_FALSE(start_of("12345-01-01T00:00:00Z").has_value());
+    EXPECT_FALSE(start_of("-0001-01-01T00:00:00Z").has_value());
+    EXPECT_TRUE(start_of("2260-01-01T00:00:00Z").has_value());   // inside a nanosecond clock
+}
+
 TEST(RepairAttributeTest, DateTimeThatIsNotAnXsDateTimeWithAZoneIsIgnored)
 {
     EXPECT_FALSE(start_of("2026-12-01T12:00:00").has_value());      // no time zone: the instant is undetermined
@@ -187,7 +207,6 @@ TEST(RepairAttributeTest, DateTimeThatIsNotAnXsDateTimeWithAZoneIsIgnored)
     EXPECT_FALSE(start_of("2026-13-01T12:00:00Z").has_value());     // month
     EXPECT_FALSE(start_of("2026-02-29T12:00:00Z").has_value());     // not a leap year
     EXPECT_FALSE(start_of("2100-02-29T12:00:00Z").has_value());
-    EXPECT_FALSE(start_of("2026-12-01T24:00:00Z").has_value());
     EXPECT_FALSE(start_of("2026-12-01T12:60:00Z").has_value());
     EXPECT_FALSE(start_of("2026-12-01T12:00:60Z").has_value());
     EXPECT_FALSE(start_of("2026-12-01T12:00:00.Z").has_value());    // a point without digits
@@ -203,14 +222,17 @@ TEST(RepairAttributeTest, UnsignedIntLimits)
     EXPECT_EQ(limit_of("100"), 100U);
     EXPECT_EQ(limit_of("4294967295"), 4294967295U);
     EXPECT_FALSE(limit_of("4294967296").has_value());   // beyond xs:unsignedInt
-    EXPECT_FALSE(limit_of("-1").has_value());
     EXPECT_FALSE(limit_of("1.5").has_value());
     EXPECT_FALSE(limit_of("10%").has_value());
-    EXPECT_FALSE(limit_of("-0").has_value());
+    EXPECT_FALSE(limit_of("-1").has_value());
+    EXPECT_FALSE(limit_of("-00001").has_value());
     EXPECT_FALSE(limit_of("+").has_value());
     EXPECT_FALSE(limit_of("").has_value());
     // The lexical form of xs:unsignedInt allows a plus sign and leading zeros.
     EXPECT_EQ(limit_of("+7"), 7U);
+    EXPECT_EQ(limit_of("-0"), 0U);      // the lexical form of zero with a minus sign
+    EXPECT_EQ(limit_of("+0"), 0U);
+    EXPECT_EQ(limit_of("-000"), 0U);
     EXPECT_EQ(limit_of("00000000001"), 1U);
     EXPECT_EQ(limit_of("0000"), 0U);
     EXPECT_EQ(limit_of("004294967295"), 4294967295U);

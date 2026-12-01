@@ -19,6 +19,7 @@
 #include "tinyxml2.h"
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -197,10 +198,14 @@ namespace {
   /* An xs:dateTime that carries a time zone: CCYY-MM-DDThh:mm:ss[.s+](Z|(+|-)hh:mm), the form of the
      Repair-Start attribute of TS 26.346 V19.3.0 clauses 7.2.10.2 and L.6.1 ("type="xs:dateTime"").
 
-     A value without a time zone is refused: XML Schema Part 2 leaves its instant undetermined, and
-     reading it as UTC would be a guess about when repair may start. A year of other than four digits,
-     24:00:00 and a leap second are refused too; nothing in the specification calls for them. Digits of
-     the fraction beyond the ninth are dropped. */
+     Read as XML Schema Part 2 defines the type: 24:00:00 is the end of the day (the same instant as 00:00:00 of the next),
+     a fraction may have any number of digits (those beyond the ninth are dropped), and an offset runs to 14:00.
+
+     Not read: a value without a time zone. It is a valid xs:dateTime, but XML Schema leaves its instant undetermined
+     (it cannot be ordered against the clock to within 14 hours), TS 26.346 says nothing about it, and reading it as UTC
+     would be a guess about when repair may start; it is ignored like an absent attribute (DEFECTS S49 of the records).
+     Not read either: a year other than four digits, or one that the system clock cannot represent (before 1678 or after
+     2261 with a nanosecond clock): such an instant is ignored, not clamped, so that no wrapped value is ever used. */
   std::optional<std::chrono::system_clock::time_point> parse_xs_datetime(const std::string &text)
   {
     size_t i = 0;
@@ -259,11 +264,23 @@ namespace {
     if (i != n) return std::nullopt;
 
     static const unsigned days_in_month[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    // 24:00:00 is the end of the day, and only with no minutes, seconds or fraction after it.
+    int extra_day_s = 0;
+    if (hour == 24) {
+        if (minute != 0 || second != 0 || fraction_ns != 0) return std::nullopt;
+        hour = 0;
+        extra_day_s = 86400;
+    }
     if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return std::nullopt;
     const unsigned last_day = days_in_month[month - 1] + ((month == 2 && is_leap_year(year)) ? 1 : 0);
     if (day < 1 || static_cast<unsigned>(day) > last_day) return std::nullopt;
 
-    const int64_t seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset_s;
+    const int64_t seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset_s + extra_day_s;
+    // The seconds and the fraction have to fit the clock's duration; one that does not is refused, never wrapped.
+    using Rep = std::chrono::system_clock::duration;
+    const int64_t per_second = std::chrono::duration_cast<Rep>(std::chrono::seconds(1)).count();
+    const int64_t limit = std::numeric_limits<Rep::rep>::max() / per_second - 1;
+    if (seconds > limit || seconds < -limit) return std::nullopt;
     return std::chrono::system_clock::time_point(
         std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::seconds(seconds) +
                                                                         std::chrono::nanoseconds(fraction_ns)));
@@ -299,12 +316,13 @@ namespace {
     return out + "Z";
   }
 
-  /* An xs:unsignedInt, the type of Repair-Limit-Percentage: decimal digits, optionally preceded by a plus sign
-     and by any number of zeros, with a value up to 4294967295. A minus sign is refused, "-0" included. */
+  /* An xs:unsignedInt, the type of Repair-Limit-Percentage: decimal digits, optionally preceded by a sign and by any number of
+     zeros, with a value up to 4294967295. A minus sign is valid for zero only ("-0" is the lexical form of 0). */
   std::optional<uint32_t> parse_xs_unsigned_int(const std::string &text)
   {
     size_t i = 0;
-    if (i < text.size() && text[i] == '+') i++;
+    const bool minus = !text.empty() && text[0] == '-';
+    if (i < text.size() && (text[i] == '+' || text[i] == '-')) i++;
     if (i == text.size()) return std::nullopt;
     for (size_t k = i; k < text.size(); k++) {
       if (text[k] < '0' || text[k] > '9') return std::nullopt;
@@ -313,7 +331,7 @@ namespace {
     if (text.size() - i > 10) return std::nullopt;
     uint64_t v = 0;
     for (; i < text.size(); i++) v = v * 10 + static_cast<uint64_t>(text[i] - '0');
-    if (v > 0xFFFFFFFFULL) return std::nullopt;
+    if (v > 0xFFFFFFFFULL || (minus && v != 0)) return std::nullopt;
     return static_cast<uint32_t>(v);
   }
 
@@ -645,7 +663,7 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
     if (val != nullptr) {
       repair_start = parse_xs_datetime(val->Value());
       if (!repair_start) {
-        spdlog::warn("Ignoring Repair-Start \"{}\" on File TOI {}: not an xs:dateTime with a time zone", val->Value(), toi);
+        spdlog::warn("Ignoring Repair-Start \"{}\" on File TOI {}: not an xs:dateTime with a time zone, or an instant the system clock cannot represent", val->Value(), toi);
       }
     }
 
