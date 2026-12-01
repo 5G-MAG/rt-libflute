@@ -59,6 +59,7 @@ add_flute_test_executable(flute_raptor_small_objects_tests test_raptor_small_obj
 add_flute_test_executable(flute_fdt_carousel_tests test_fdt_carousel.cpp "fdt_carousel:")
 add_flute_test_executable(flute_fdt_order_tests test_fdt_order.cpp "fdt_order:")
 add_flute_test_executable(flute_fdt_attribute_tests test_fdt_attributes.cpp "fdt_attributes:")
+add_flute_test_executable(flute_fdt_repair_attribute_tests test_fdt_repair_attributes.cpp "fdt_repair_attributes:")
 add_flute_test_executable(flute_receiver_checksum_tests test_receiver_checksum.cpp "receiver_checksum:")
 add_flute_test_executable(flute_receiver_expiry_tests test_receiver_expiry.cpp "receiver_expiry:")
 add_flute_test_executable(flute_receiver_fdt_expiry_callback_tests test_receiver_fdt_expiry_callback.cpp "receiver_fdt_expiry_callback:")

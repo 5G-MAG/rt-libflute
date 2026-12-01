@@ -398,6 +398,30 @@ const std::string &Transmitter::FileDescription::get_etag() const
   return _file_entry.etag;
 }
 
+Transmitter::FileDescription &Transmitter::FileDescription::set_repair_start(
+    const std::optional<std::chrono::system_clock::time_point> &repair_start)
+{
+  _file_entry.repair_start = repair_start;
+  return *this;
+}
+
+const std::optional<std::chrono::system_clock::time_point> &Transmitter::FileDescription::get_repair_start() const
+{
+  return _file_entry.repair_start;
+}
+
+Transmitter::FileDescription &Transmitter::FileDescription::set_repair_limit_percentage(
+    const std::optional<uint32_t> &limit)
+{
+  _file_entry.repair_limit_percentage = limit;
+  return *this;
+}
+
+const std::optional<uint32_t> &Transmitter::FileDescription::get_repair_limit_percentage() const
+{
+  return _file_entry.repair_limit_percentage;
+}
+
 Transmitter::FileDescription &Transmitter::FileDescription::merge_fec_oti(const FecOti &fec_oti)
 {
   if (static_cast<unsigned>(_file_entry.fec_oti.encoding_id) == 0) {

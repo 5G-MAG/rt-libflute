@@ -18,6 +18,7 @@
 #include "FileDeliveryTable.h"
 #include "tinyxml2.h"
 #include <chrono>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -164,13 +165,168 @@ namespace {
   }
 }
 
+namespace {
+
+  /* Days from 1970-01-01 to a date of the proleptic Gregorian calendar, and back. */
+  int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
+  {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+  }
+
+  void civil_from_days(int64_t z, int64_t &y, unsigned &m, unsigned &d)
+  {
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = static_cast<int64_t>(yoe) + era * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    y += m <= 2;
+  }
+
+  bool is_leap_year(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+
+  /* An xs:dateTime that carries a time zone: CCYY-MM-DDThh:mm:ss[.s+](Z|(+|-)hh:mm), the form of the
+     Repair-Start attribute of TS 26.346 V19.3.0 clauses 7.2.10.2 and L.6.1 ("type="xs:dateTime"").
+
+     A value without a time zone is refused: XML Schema Part 2 leaves its instant undetermined, and
+     reading it as UTC would be a guess about when repair may start. A year of other than four digits,
+     24:00:00 and a leap second are refused too; nothing in the specification calls for them. Digits of
+     the fraction beyond the ninth are dropped. */
+  std::optional<std::chrono::system_clock::time_point> parse_xs_datetime(const std::string &text)
+  {
+    size_t i = 0;
+    const size_t n = text.size();
+    auto digits = [&](size_t count, int &out) -> bool {
+      if (i + count > n) return false;
+      int v = 0;
+      for (size_t k = 0; k < count; k++) {
+        const char c = text[i + k];
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + (c - '0');
+      }
+      i += count;
+      out = v;
+      return true;
+    };
+    auto literal = [&](char c) -> bool {
+      if (i < n && text[i] == c) { i++; return true; }
+      return false;
+    };
+
+    int year, month, day, hour, minute, second;
+    if (!digits(4, year) || !literal('-') || !digits(2, month) || !literal('-') || !digits(2, day) ||
+        !literal('T') || !digits(2, hour) || !literal(':') || !digits(2, minute) || !literal(':') ||
+        !digits(2, second)) {
+      return std::nullopt;
+    }
+
+    int64_t fraction_ns = 0;
+    if (literal('.')) {
+      const size_t first = i;
+      int64_t scale = 100000000;
+      while (i < n && text[i] >= '0' && text[i] <= '9') {
+        if (scale > 0) {
+          fraction_ns += (text[i] - '0') * scale;
+          scale /= 10;
+        }
+        i++;
+      }
+      if (i == first) return std::nullopt;
+    }
+
+    int64_t offset_s = 0;
+    if (literal('Z')) {
+      // UTC
+    } else if (i < n && (text[i] == '+' || text[i] == '-')) {
+      const int sign = text[i] == '-' ? -1 : 1;
+      i++;
+      int offset_h, offset_m;
+      if (!digits(2, offset_h) || !literal(':') || !digits(2, offset_m)) return std::nullopt;
+      if (offset_h > 14 || offset_m > 59 || (offset_h == 14 && offset_m > 0)) return std::nullopt;
+      offset_s = sign * (offset_h * 3600 + offset_m * 60);
+    } else {
+      return std::nullopt;
+    }
+    if (i != n) return std::nullopt;
+
+    static const unsigned days_in_month[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return std::nullopt;
+    const unsigned last_day = days_in_month[month - 1] + ((month == 2 && is_leap_year(year)) ? 1 : 0);
+    if (day < 1 || static_cast<unsigned>(day) > last_day) return std::nullopt;
+
+    const int64_t seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset_s;
+    return std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::seconds(seconds) +
+                                                                        std::chrono::nanoseconds(fraction_ns)));
+  }
+
+  /* The same form, in UTC, with a fraction only when there is one. */
+  std::string format_xs_datetime(const std::chrono::system_clock::time_point &tp)
+  {
+    const int64_t ns_total =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
+    int64_t seconds = ns_total / 1000000000;
+    int64_t fraction_ns = ns_total % 1000000000;
+    if (fraction_ns < 0) { fraction_ns += 1000000000; seconds -= 1; }
+    int64_t days = seconds / 86400;
+    int64_t in_day = seconds % 86400;
+    if (in_day < 0) { in_day += 86400; days -= 1; }
+    int64_t year;
+    unsigned month, day;
+    civil_from_days(days, year, month, day);
+
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "%04lld-%02u-%02uT%02lld:%02lld:%02lld", static_cast<long long>(year), month,
+             day, static_cast<long long>(in_day / 3600), static_cast<long long>((in_day % 3600) / 60),
+             static_cast<long long>(in_day % 60));
+    std::string out(buffer);
+    if (fraction_ns != 0) {
+      char fraction[16];
+      snprintf(fraction, sizeof(fraction), ".%09lld", static_cast<long long>(fraction_ns));
+      std::string f(fraction);
+      while (f.back() == '0') f.pop_back();
+      out += f;
+    }
+    return out + "Z";
+  }
+
+  /* An xs:unsignedInt, the type of Repair-Limit-Percentage: decimal digits, optionally preceded by a plus sign
+     and by any number of zeros, with a value up to 4294967295. A minus sign is refused, "-0" included. */
+  std::optional<uint32_t> parse_xs_unsigned_int(const std::string &text)
+  {
+    size_t i = 0;
+    if (i < text.size() && text[i] == '+') i++;
+    if (i == text.size()) return std::nullopt;
+    for (size_t k = i; k < text.size(); k++) {
+      if (text[k] < '0' || text[k] > '9') return std::nullopt;
+    }
+    while (i + 1 < text.size() && text[i] == '0') i++;
+    if (text.size() - i > 10) return std::nullopt;
+    uint64_t v = 0;
+    for (; i < text.size(); i++) v = v * 10 + static_cast<uint64_t>(text[i] - '0');
+    if (v > 0xFFFFFFFFULL) return std::nullopt;
+    return static_cast<uint32_t>(v);
+  }
+
+}  // namespace
+
 bool LibFlute::FileDeliveryTable::FileEntry::operator==(const LibFlute::FileDeliveryTable::FileEntry &other) const
 {
   return toi == other.toi && content_length == other.content_length && expires == other.expires &&
          cache_control.no_cache == other.cache_control.no_cache && fec_oti == other.fec_oti &&
          cache_control.cache_expires == other.cache_control.cache_expires && content_location == other.content_location &&
          content_md5 == other.content_md5 && content_type == other.content_type && content_encoding == other.content_encoding &&
-         etag == other.etag;
+         etag == other.etag && repair_start == other.repair_start &&
+         repair_limit_percentage == other.repair_limit_percentage;
 }
 
 LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, FecOti fec_oti, FdtNamespace fdt_namespace,
@@ -217,6 +373,7 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
 {
   static const std::string mbms2007_ns("urn:3GPP:metadata:2007:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 Clause 7.2.10.2
   static const std::string mbms2012_ns("urn:3GPP:metadata:2012:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 Clause 7.2.10.2
+  static const std::string mbms2025_ns("urn:3GPP:metadata:2025:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 V19.3.0 Clause 7.2.10.2
   tinyxml2::XMLDocument doc(true, tinyxml2::COLLAPSE_WHITESPACE);
   doc.Parse(buffer, len);
   auto fdt_instance = doc.RootElement();
@@ -475,6 +632,35 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
       mbms2012_file_etag = val->Value();
     }
 
+    /* Repair-Start and Repair-Limit-Percentage, TS 26.346 V19.3.0 clause 7.2.9. The extended schema of clause 7.2.10.1
+       imports them as mbms2025:Repair-Start and mbms2025:Repair-Limit-Percentage (clause 7.2.10.2); the profiled schema
+       of clause L.6.1 declares them on FileType without a namespace. Read both ways, as File-ETag above. A value that
+       is not an xs:dateTime with a time zone (Repair-Start) or an xs:unsignedInt (Repair-Limit-Percentage) is ignored
+       with a warning: the attribute is optional, and the file is then handled as one that did not carry it. */
+    std::optional<std::chrono::system_clock::time_point> repair_start;
+    val = file_ns.findAttribute(file, "Repair-Start", mbms2025_ns);
+    if (val == nullptr) {
+      val = file_ns.findAttribute(file, "Repair-Start", fdt_ns);
+    }
+    if (val != nullptr) {
+      repair_start = parse_xs_datetime(val->Value());
+      if (!repair_start) {
+        spdlog::warn("Ignoring Repair-Start \"{}\" on File TOI {}: not an xs:dateTime with a time zone", val->Value(), toi);
+      }
+    }
+
+    std::optional<uint32_t> repair_limit_percentage;
+    val = file_ns.findAttribute(file, "Repair-Limit-Percentage", mbms2025_ns);
+    if (val == nullptr) {
+      val = file_ns.findAttribute(file, "Repair-Limit-Percentage", fdt_ns);
+    }
+    if (val != nullptr) {
+      repair_limit_percentage = parse_xs_unsigned_int(val->Value());
+      if (!repair_limit_percentage) {
+        spdlog::warn("Ignoring Repair-Limit-Percentage \"{}\" on File TOI {}: not an xs:unsignedInt", val->Value(), toi);
+      }
+    }
+
     // File optional elements
 
     bool no_cache = false;
@@ -539,7 +725,9 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
         cache_expires
       },
       content_encoding,
-      mbms2012_file_etag
+      mbms2012_file_etag,
+      repair_start,
+      repair_limit_percentage
     };
     _file_entries.push_back(fe);
   }
@@ -779,6 +967,17 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
   }
   root->SetAttribute("xmlns:mbms2007", "urn:3GPP:metadata:2007:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 Clause 7.2.10.2
   root->SetAttribute("xmlns:mbms2012", "urn:3GPP:metadata:2012:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 Clause 7.2.10.2
+  /* Under the profiled schema the repair attributes are declared without a namespace; under any other they are
+     the mbms2025 attributes of clause 7.2.10.2 of V19.3.0, and the prefix is declared only when one is written. */
+  const bool profiled_schema = _fdt_namespace == FDT_NS_3GPP_CONSOLIDATED_V2;
+  if (!profiled_schema) {
+    for (const auto& file : _file_entries) {
+      if (file.repair_start || file.repair_limit_percentage) {
+        root->SetAttribute("xmlns:mbms2025", "urn:3GPP:metadata:2025:MBMS:FLUTE:FDT"); // 3GPP TS 26.346 Clause 7.2.10.2
+        break;
+      }
+    }
+  }
   doc.InsertEndChild(root);
 
   for (const auto& file : _file_entries) {
@@ -831,6 +1030,14 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
                                                       file.fec_oti.symbol_alignment).c_str());
     }
     if (!file.etag.empty()) f->SetAttribute("mbms2012:File-ETag", file.etag.c_str());
+    if (file.repair_start) {
+      f->SetAttribute(profiled_schema ? "Repair-Start" : "mbms2025:Repair-Start",
+                      format_xs_datetime(*file.repair_start).c_str());
+    }
+    if (file.repair_limit_percentage) {
+      f->SetAttribute(profiled_schema ? "Repair-Limit-Percentage" : "mbms2025:Repair-Limit-Percentage",
+                      static_cast<unsigned>(*file.repair_limit_percentage));
+    }
     /* FileType's own Expires attribute, use="optional" in the annex L.6.1 profiled schema, so it
        is emitted only when the caller set one and omitted otherwise. It was never emitted before,
        which meant a File-level expiry could be set through the API and silently not reach the

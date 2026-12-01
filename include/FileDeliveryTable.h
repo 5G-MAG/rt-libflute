@@ -17,6 +17,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <chrono>
 #include <map>
 #include <optional>
 #include <string>
@@ -126,6 +127,10 @@ namespace LibFlute {
         } cache_control;
         std::string content_encoding;
         std::string etag;
+        /// File@Repair-Start: the earliest date-time at which unicast repair may be started for this file
+        std::optional<std::chrono::system_clock::time_point> repair_start;
+        /// File@Repair-Limit-Percentage: the most unicast repairs a client may attempt over the last 100 objects
+        std::optional<uint32_t> repair_limit_percentage;
 
         bool operator==(const FileEntry &other) const;
         bool operator!=(const FileEntry &other) const { return !(*this == other); };

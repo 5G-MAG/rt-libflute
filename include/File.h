@@ -157,6 +157,10 @@ namespace LibFlute {
         // bootstrap value makes the post-decode length check compare against the wrong figure.
         // fec_oti is still left alone: its transfer length is what the reassembly is keyed on.
         _meta.content_length = fdt_entry.content_length;
+        // The repair signalling of the FDT Instance is what a client needs once the object turns out to be
+        // incomplete; EXT_FTI carries none of it.
+        _meta.repair_start = fdt_entry.repair_start;
+        _meta.repair_limit_percentage = fdt_entry.repair_limit_percentage;
       };
 
      /**

@@ -337,6 +337,37 @@ namespace LibFlute {
         */
         const std::string &get_etag() const;
 
+       /**
+        *  Set File@Repair-Start, the earliest date-time at which unicast repair may be started for the file
+        *
+        *  TS 26.346 V19.3.0 clause 7.2.9 and the schemas of clauses 7.2.10.1 and L.6.1. Not carried when unset.
+        *
+        *  @param repair_start The date-time, or std::nullopt to remove the attribute
+        *  @return this file description
+        */
+        FileDescription &set_repair_start(const std::optional<std::chrono::system_clock::time_point> &repair_start);
+
+       /**
+        *  Get File@Repair-Start
+        */
+        const std::optional<std::chrono::system_clock::time_point> &get_repair_start() const;
+
+       /**
+        *  Set File@Repair-Limit-Percentage, the most unicast repairs a client may attempt over the last 100 objects
+        *  received on the session
+        *
+        *  TS 26.346 V19.3.0 clause 7.2.9 and the schemas of clauses 7.2.10.1 and L.6.1. Not carried when unset.
+        *
+        *  @param limit The value, or std::nullopt to remove the attribute
+        *  @return this file description
+        */
+        FileDescription &set_repair_limit_percentage(const std::optional<uint32_t> &limit);
+
+       /**
+        *  Get File@Repair-Limit-Percentage
+        */
+        const std::optional<uint32_t> &get_repair_limit_percentage() const;
+
       protected:
         friend class Transmitter;
        /**
