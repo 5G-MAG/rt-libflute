@@ -523,6 +523,7 @@ Transmitter::Transmitter ( const std::string& destination_address, short port,
                            uint32_t fec_redundancy_level )
     : _endpoint(boost::asio::ip::make_address(destination_address), port)
     , _source_address()
+    , _profile(profile)
     , _socket(io_context, _endpoint.protocol())
     , _io_context(io_context)
     , _send_timer(io_context)
@@ -536,7 +537,6 @@ Transmitter::Transmitter ( const std::string& destination_address, short port,
     , _tunnel_endpoint(tunnel_endpoint)
     , _tunnel_local_address()
     , _active(active)
-    , _profile(profile)
     , _fec_redundancy_level(fec_redundancy_level)
 {
   /* The 3GPP profiles fix the TSI field at its narrowest width, so a value that would need the

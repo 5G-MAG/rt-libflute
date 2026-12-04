@@ -351,9 +351,9 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, FecOti fec_
                                                Profile profile)
   : _instance_id( instance_id )
   , _instance_id_sent( instance_id - 1 )
+  , _profile( profile )
   , _global_fec_oti( fec_oti )
   , _fdt_namespace( fdt_namespace )
-  , _profile( profile )
 {
   /* Each 3GPP profile fixes the FDT schema, so the namespace is taken from the profile rather than
      from a separate argument that could disagree with it.
