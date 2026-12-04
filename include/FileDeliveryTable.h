@@ -216,6 +216,19 @@ namespace LibFlute {
       */
       void sent() { _instance_id_sent = _instance_id; };
 
+     /**
+      * Make the next FDT Instance a new one that describes the same files, with an ID of its own.
+      *
+      * A sender calls this when the description has to stay valid longer than the Expires of the instance it sent, and
+      * takes the new Expires with ::set_expires before it sends the new instance. Nothing happens if the instance has
+      * not been sent (::sent): it is still the one that goes out next.
+      *
+      * RFC 3926 clause 3.3 allows it: "subsequent FDT Instances can either keep TOI '3' unmodified on the table, not
+      * include it, or complement the description." A repeat of an instance has the ID and the bytes it had; the instance
+      * made here follows the numbering of RFC 3926 clause 3.4.1, one more than the last.
+      */
+      void renew();
+
     private:
       /**
        * Advance _instance_id to a value that is safe to reuse.

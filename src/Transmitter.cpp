@@ -37,6 +37,7 @@
 #include <exception>
 #include <iostream>
 #include <list>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -980,9 +981,54 @@ auto Transmitter::fdt_send_tick(const boost::system::error_code& error) -> void
 {
   if (error == boost::asio::error::operation_aborted) return;
   if (_active) {
+    renew_fdt_for_unfinished_objects(false);
     send_fdt();
     start_fdt_repeat_timer();
   }
+}
+
+auto Transmitter::renew_fdt_for_unfinished_objects(bool replace_fdt_in_flight) -> bool
+{
+  /* An FDT Instance is valid until its Expires, and the end of the transmission of an object is the Expires of the latest
+     instance that describes it.
+     TS 26.517 V19.3.0 clause 6.2.1: "Generally, the end of transmission of an object is the expiry time for the latest FDT instance describing the object."
+     An object that takes longer to send than an instance is valid for would be sent past that end, to receivers that no
+     longer interpret its packets (TS 26.346 V19.3.0 clause 7.2.9). So while an object is being sent the description is
+     issued again at each repeat of the FDT, as a new instance with an Expires of its own, which the clause that settles the
+     end of the transmission counts:
+     TS 26.346 V19.3.0 clause 9.3.2: "When a particular file (URI) is present in more than one FDT Instance with the same TOI value, then the end of transmission time is defined by the expiration time of the latest FDT Instance to expire."
+     The new instance has a new ID, the next in the numbering of the instances.
+     RFC 3926 clause 3.4.1: "For each file delivery session the numbering of FDT Instances starts from '0' and is incremented by one for each subsequent FDT Instance."
+     (RFC 6726 clause 3.4.1 adds that a sender does not reuse the ID of an instance that has not expired, which a new ID
+     meets; checked in RFC 6726, the baseline of this library is RFC 3926.)
+     Nothing is renewed once the objects have been sent, so a session is not kept described beyond its transmissions. The
+     validity is the one send_fdt() gives every instance, twice the repeat interval. */
+  bool object_in_flight = false;
+  bool fdt_in_flight = false;
+  {
+    std::lock_guard<std::mutex> guard(_files_mutex);
+    for (const auto& [toi, file] : _files) {
+      if (!file || file->complete()) continue;
+      (toi == 0 ? fdt_in_flight : object_in_flight) = true;
+    }
+  }
+  /* An FDT that is still going out is not replaced: send_fdt() restarts it from its first symbol, and under a rate limit an
+     FDT of several symbols would never reach its last one. */
+  if (!object_in_flight || (fdt_in_flight && !replace_fdt_in_flight)) return false;
+
+  std::lock_guard<std::recursive_mutex> fdt_guard(_fdt_mutex);
+  if (_fdt->file_entries().empty()) return false;
+  _fdt->renew();
+  return true;
+}
+
+auto Transmitter::fdt_repeat_interval(unsigned seconds) -> Transmitter&
+{
+  if (seconds == 0) {
+    throw std::invalid_argument("The FDT repeat interval must be at least one second");
+  }
+  _fdt_repeat_interval = seconds;
+  return *this;
 }
 
 auto Transmitter::withdraw_file(uint32_t toi) -> void
@@ -1177,6 +1223,11 @@ auto Transmitter::activate() -> void
   if (!_active) {
     _deactivate_when_all_files_sent = false;
     _active = true;
+    /* The instance sent before may have expired while the transmission was halted, or while it was queued for a session
+       that had not started: an object still to be sent is described again before its packets go out. */
+    if (renew_fdt_for_unfinished_objects(true)) {
+      send_fdt();
+    }
     start_fdt_repeat_timer();
     send_next_packet();
   }

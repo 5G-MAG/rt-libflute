@@ -737,6 +737,24 @@ namespace LibFlute {
       Transmitter &retain_transmitted_in_fdt(bool retain) { _retain_transmitted_in_fdt = retain; return *this; };
 
      /**
+      *  Get how often the FDT is repeated, in seconds. An FDT Instance is valid for twice this.
+      */
+      unsigned fdt_repeat_interval() const { return _fdt_repeat_interval; };
+
+     /**
+      *  Set how often the FDT is repeated, in seconds; the default is 5. Each FDT Instance expires at twice this after it
+      *  was made. While an object is being sent the FDT Instance is made again at every repeat, as a new instance with a
+      *  later Expires, and when the transmission starts again (::activate), so an object that takes longer than that to send
+      *  stays described by an instance that has not expired; once the objects have been sent the instance is no longer made
+      *  again.
+      *
+      *  Applies from the next repeat. A value of 0 is refused.
+      *
+      *  @param seconds seconds between the repeats of the FDT
+      */
+      Transmitter &fdt_repeat_interval(unsigned seconds);
+
+     /**
       * Activate the FLUTE session
       *
       * If the Transmitter is currently deactivated then the state is set to active and the FLUTE stream will start transmitting.
@@ -797,6 +815,10 @@ namespace LibFlute {
       void send_close_session_packet();
       void fdt_send_tick(const boost::system::error_code& error);
       void start_fdt_repeat_timer();
+      // Makes the FDT Instance that goes out next a new one, with an Expires of its own, if an object other than the FDT
+      // is still being sent; returns whether it did, in which case send_fdt() is to be called. The FDT is left alone while
+      // its own transmission is under way, unless replace_fdt_in_flight, which a transmission that starts again says.
+      bool renew_fdt_for_unfinished_objects(bool replace_fdt_in_flight);
 
       void _complete_deactivation();
 
@@ -857,6 +879,7 @@ namespace LibFlute {
       // remove-on-completion behaviour that bounds FDT growth.
       bool _retain_transmitted_in_fdt = false;
 
+      // Seconds between the repeats of the FDT, and half the validity of an FDT Instance. See fdt_repeat_interval().
       unsigned _fdt_repeat_interval = 5;
       uint16_t _toi = 1;
 

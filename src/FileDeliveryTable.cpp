@@ -808,6 +808,11 @@ auto LibFlute::FileDeliveryTable::advance_instance_id() -> void
                                   _expired_instance_ids);
 }
 
+void LibFlute::FileDeliveryTable::renew()
+{
+  if (_instance_id == _instance_id_sent) advance_instance_id();
+}
+
 auto LibFlute::FileDeliveryTable::add(const FileEntry& fe) -> bool
 {
   /* The MBMS Download Profile permits exactly one content encoding, and forbids every other.
