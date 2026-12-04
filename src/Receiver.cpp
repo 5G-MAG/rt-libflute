@@ -649,6 +649,15 @@ auto LibFlute::Receiver::process_alc_datagram(char* data, size_t bytes_recvd,
                       file_entry.toi, existing_file->second->meta().content_location, file_entry.content_location);
                   _files.erase(existing_file);
                   existing_file = _files.end();
+                } else if (existing_file != _files.end()) {
+                  /* The File is described again, by a later instance: the same TOI and Content-Location, with an Expires of
+                     its own. The File is held through the later of the two Expires, an Expires of 0 being no expiry.
+                     TS 26.346 V19.3.0 clause 9.3.2: "When a particular file (URI) is present in more than one FDT Instance with the same TOI value, then the end of transmission time is defined by the expiration time of the latest FDT Instance to expire."
+                     Without this the File is dropped by the first packet after the Expires of the instance that started
+                     it, though an instance received since describes it. */
+                  const uint64_t held = existing_file->second->fdt_expiry();
+                  const uint64_t described = _fdt->expires();
+                  existing_file->second->set_fdt_expiry(held == 0 || described == 0 ? 0 : std::max(held, described));
                 }
                 if (existing_file == _files.end()) {
                   if (file_entry.fec_oti.transfer_length == 0) {
