@@ -265,8 +265,12 @@ auto LibFlute::Receiver::arm_fdt_expiry_timer(uint32_t fdt_instance_id, uint64_t
   if (expires == 0) {
     /* FileDeliveryTable::expired() takes 0 as "does not expire". */
     _fdt_expiry_timer.cancel();
+    _fdt_expiry_pending = false;
     return;
   }
+  _fdt_expiry_pending = true;
+  _fdt_expiry_instance_id = fdt_instance_id;
+  _fdt_expiry_value = expires;
   /* The instance may be used through the second of its Expires (expired() is "now > Expires"), so the wait ends one
      second after it. The wait is cut at one day and taken up again when it ends early: a wait taken from the sender's
      value as it stands would overflow the clock arithmetic for a value that far ahead. */
@@ -293,7 +297,29 @@ auto LibFlute::Receiver::on_fdt_expiry_timer(uint64_t generation, uint32_t fdt_i
       arm_fdt_expiry_timer(fdt_instance_id, expires);
       return;
     }
+    /* A packet that arrived after the Expires has already reported it. */
+    if (!_fdt_expiry_pending) return;
+    _fdt_expiry_pending = false;
     callback = _fdt_expiry_cb;
+  }
+  /* Outside the lock: the callback may call back into the Receiver. */
+  if (callback) {
+    callback(fdt_instance_id, expires);
+  }
+}
+
+auto LibFlute::Receiver::report_fdt_expiry_if_due() -> void
+{
+  fdt_expiry_callback_t callback;
+  uint32_t fdt_instance_id = 0;
+  uint64_t expires = 0;
+  {
+    const std::lock_guard<std::mutex> lock(_files_mutex);
+    if (!_running || !_fdt_expiry_pending || ntp_seconds_now() <= _fdt_expiry_value) return;
+    _fdt_expiry_pending = false;
+    callback = _fdt_expiry_cb;
+    fdt_instance_id = _fdt_expiry_instance_id;
+    expires = _fdt_expiry_value;
   }
   /* Outside the lock: the callback may call back into the Receiver. */
   if (callback) {
@@ -455,6 +481,14 @@ auto LibFlute::Receiver::process_alc_datagram(char* data, size_t bytes_recvd,
                        payload_len);
           return;
         }
+
+        /* The expiry of the FDT Instance is reported before the packet is looked at, and so before the instance or a File
+           made from it is dropped below: the wait for the expiry (arm_fdt_expiry_timer()) ends up to a second after the
+           second in which a packet is no longer interpreted, and a File erased by a packet in between would no longer be
+           in ::file_list when the callback looks for what is incomplete.
+           TS 26.346 V19.3.0 clause 9.3.2: "The starting time of Associated Delivery Procedure for the MBMS download is the
+           expiration time of the FDT instance at the latest." */
+        report_fdt_expiry_if_due();
 
         const std::lock_guard<std::mutex> lock(_files_mutex);
 

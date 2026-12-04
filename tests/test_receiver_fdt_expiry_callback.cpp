@@ -20,6 +20,10 @@
 // repairs what is missing). The Receiver only drops an expired instance when the next packet arrives; a session that has
 // ended sends none.
 //
+// The report and the dropping of a File by a packet that arrives after the expiry are one event: the Files still in
+// ::file_list at the report are what the callback looks at, so a packet in the second between the Expires and the wait
+// that reports it must not erase the File first.
+//
 // The datagrams of a transmission are captured from a Transmitter, the Expires of its FDT Instance is rewritten in place
 // (10 digits, so the length of the FDT does not change), and the datagrams are replayed to a Receiver.
 
@@ -30,6 +34,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -136,6 +141,7 @@ namespace
             uint32_t instance_id;
             uint64_t expires;
             std::chrono::steady_clock::time_point at;
+            std::vector<uint64_t> incomplete_tois; ///< the TOIs of the Files in file_list() that are not complete
         };
 
         boost::asio::io_context rio;
@@ -154,8 +160,14 @@ namespace
                                                             boost::asio::ip::make_address("127.0.0.1"), std::nullopt);
             if (register_callback) {
                 receiver->register_fdt_expiry_callback([this](uint32_t id, uint64_t expires) {
+                    std::vector<uint64_t> incomplete;
+                    for (const auto& file : receiver->file_list()) {
+                        if (!file->complete()) {
+                            incomplete.push_back(file->meta().toi);
+                        }
+                    }
                     const std::lock_guard<std::mutex> lock(mutex);
-                    reports.push_back({id, expires, std::chrono::steady_clock::now()});
+                    reports.push_back({id, expires, std::chrono::steady_clock::now(), incomplete});
                 });
             }
             thread = std::thread([this] { rio.run(); });
@@ -326,4 +338,77 @@ TEST(ReceiverFdtExpiryCallbackTest, AReceiverWithoutTheCallbackIgnoresTheExpiry)
     rig.send(fdt_with_expiry(datagrams, ntp_now() + 1));
     std::this_thread::sleep_for(3000ms);
     SUCCEED();
+}
+
+namespace
+{
+    /// The wall clock as seconds since the Unix epoch, with the fraction.
+    double unix_now()
+    {
+        return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    void sleep_until_unix(double when)
+    {
+        std::this_thread::sleep_until(std::chrono::system_clock::time_point(
+            std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::duration<double>(when))));
+    }
+
+    /// Waits for a point in a second at which the wait for an Expires two seconds ahead ends late in the second after that
+    /// Expires: the wait is counted from the whole second in which the instance arrives, so it ends at
+    /// "Expires + 1 s + the fraction of the second of arrival", and a packet early in that second is in the window
+    /// between the end of the Expires and the report.
+    uint64_t arrive_late_in_a_second()
+    {
+        for (;;) {
+            const double now = unix_now();
+            const double fraction = now - std::floor(now);
+            if (fraction > 0.85 && fraction < 0.93) {
+                return ntp_now() + 2;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+    }
+} // namespace
+
+TEST(ReceiverFdtExpiryCallbackTest, APacketBetweenTheExpiryAndItsReportDoesNotEraseTheFileBeforeTheReport)
+{
+    Datagrams datagrams = capture_transmission(22040);
+    ASSERT_GE(datagrams.size(), 4U);
+    Rig rig(22050);
+
+    const uint64_t expires = arrive_late_in_a_second();
+    rig.send(fdt_with_expiry(datagrams, expires));
+    rig.send(datagrams.at(1));
+    std::this_thread::sleep_for(100ms);
+    ASSERT_TRUE(rig.seen().empty());
+
+    /* The second after the Expires has begun by 0.2 s and the wait, taken in the second before the Expires ended, ends at
+       about 0.9 s into it. */
+    sleep_until_unix(static_cast<double>(expires - ntp_to_unix_offset + 1) + 0.2);
+    rig.send(datagrams.at(2));
+    std::this_thread::sleep_for(1500ms);
+
+    const auto reports = rig.seen();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports[0].expires, expires);
+    ASSERT_EQ(reports[0].incomplete_tois.size(), 1U) << "the File was erased by the packet before the report";
+    EXPECT_EQ(reports[0].incomplete_tois[0], 1U);
+}
+
+TEST(ReceiverFdtExpiryCallbackTest, AnExpiryReportedByAPacketIsNotReportedAgainByTheWait)
+{
+    Datagrams datagrams = capture_transmission(22060);
+    ASSERT_GE(datagrams.size(), 4U);
+    Rig rig(22070);
+
+    const uint64_t expires = arrive_late_in_a_second();
+    rig.send(fdt_with_expiry(datagrams, expires));
+    rig.send(datagrams.at(1));
+    sleep_until_unix(static_cast<double>(expires - ntp_to_unix_offset + 1) + 0.2);
+    rig.send(datagrams.at(2));
+
+    /* Past the end of the wait, which ends about 0.9 s into the second after the Expires. */
+    sleep_until_unix(static_cast<double>(expires - ntp_to_unix_offset + 1) + 1.6);
+    EXPECT_EQ(rig.seen().size(), 1U) << "once, whichever of the packet and the wait comes first";
 }

@@ -56,7 +56,9 @@ namespace LibFlute {
       *  Definition of a callback invoked when the FDT Instance most recently received has reached its Expires time and
       *  no newer FDT Instance has been received since, registered through ::register_fdt_expiry_callback.
       *
-      *  The files still in ::file_list are left as they are, so the callback can look at what is incomplete.
+      *  The files still in ::file_list are left as they are, so the callback can look at what is incomplete. That holds
+      *  when a packet arrives after the Expires and before the wait for it has ended: the packet reports the expiry
+      *  itself, before it drops the instance or a File made from it, and the wait then does not report it again.
       *
       *  @param fdt_instance_id The FDT Instance ID of the instance that expired
       *  @param expires The Expires of that instance, in seconds since the NTP epoch
@@ -241,6 +243,10 @@ namespace LibFlute {
       // the next call, whether or not it has run.
       void arm_fdt_expiry_timer(uint32_t fdt_instance_id, uint64_t expires);
       void on_fdt_expiry_timer(uint64_t generation, uint32_t fdt_instance_id, uint64_t expires);
+      // Reports the expiry of the FDT Instance last accepted, if its Expires has passed and it has not been reported:
+      // what the wait does when it ends, done by a packet that arrives before it ends. Takes _files_mutex itself and
+      // calls the callback outside it.
+      void report_fdt_expiry_if_due();
       boost::asio::ip::udp::socket _socket;
       boost::asio::ip::udp::endpoint _sender_endpoint;
 
@@ -292,6 +298,11 @@ namespace LibFlute {
       // Counts the waits for an FDT expiry, guarded by _files_mutex: a wait whose handler was already queued when a
       // newer instance was accepted runs anyway, and finds its number out of date.
       uint64_t _fdt_expiry_generation = 0;
+      // The FDT Instance whose expiry the wait in progress is for, and whether the callback has yet to be called for it,
+      // guarded by _files_mutex: the wait and a packet that arrives after the Expires both report it, once between them.
+      bool _fdt_expiry_pending = false;
+      uint32_t _fdt_expiry_instance_id = 0;
+      uint64_t _fdt_expiry_value = 0;
 
       bool _running = true;
 
