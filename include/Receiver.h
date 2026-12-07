@@ -223,6 +223,10 @@ namespace LibFlute {
       */
       void register_fdt_expiry_callback(fdt_expiry_callback_t cb) { _fdt_expiry_cb = cb; };
 
+     /**
+      *  Stop the Receiver: the packets received after this are not processed. May be called from any thread, one that is
+      *  not running the io_context included.
+      */
       void stop() { _running = false; }
     private:
 
@@ -304,7 +308,7 @@ namespace LibFlute {
       uint32_t _fdt_expiry_instance_id = 0;
       uint64_t _fdt_expiry_value = 0;
 
-      bool _running = true;
+      std::atomic<bool> _running{true};
 
       // See ~Receiver()'s comment. Copied into each async_receive_from completion handler;
       // outlives `this` if the receiver is destroyed while a read is in flight.

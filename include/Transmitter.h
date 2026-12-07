@@ -38,6 +38,12 @@ namespace LibFlute {
    *
    *  The session can be active (sending packets) or inactive (sending of packets paused). This allows the FLUTE session to be
    *  suspended using the deactivate() method and later resumed using activate().
+   *
+   *  Threads: the io_context given to the constructor is run by one thread at a time, which sends the packets and calls the
+   *  completion callback. activate() and deactivate() may be called from any thread (the io_context's, a handler, or one
+   *  that is not running the io_context), more than once and at the same time. When deactivate() returns the Transmitter is
+   *  inactive and none of its timers is armed, also when the io_context is not being run; a packet that was being sent
+   *  meanwhile may still go out. activate() does not wait for the io_context: the first packet is sent when it runs.
    */
   class Transmitter {
     public:
@@ -835,6 +841,10 @@ namespace LibFlute {
       boost::asio::io_context& _io_context;
       boost::asio::steady_timer _send_timer;
       boost::asio::steady_timer _fdt_timer;
+      // Guards the changes of _active and every use of the two timers above, which asio does not allow from two threads at
+      // once; activate() and deactivate() may be called from a thread other than the io_context's. _complete_deactivation()
+      // takes it with _files_mutex held; nothing takes _files_mutex or _fdt_mutex while holding it.
+      std::mutex _state_mutex;
 
       uint64_t _tsi;
       uint16_t _mtu;

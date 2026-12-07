@@ -1199,6 +1199,8 @@ auto Transmitter::send_next_packet() -> void
       }
     }
   }
+  /* Checked and armed under the lock that deactivate() cancels under, so that no wait is armed after it returns. */
+  const std::lock_guard<std::mutex> state_guard(_state_mutex);
   if (_active) {
     if (!bytes_queued) {
       _send_timer.expires_after(std::chrono::milliseconds(10));
@@ -1220,17 +1222,24 @@ auto Transmitter::send_next_packet() -> void
 
 auto Transmitter::activate() -> void
 {
-  if (!_active) {
+  {
+    const std::lock_guard<std::mutex> state_guard(_state_mutex);
+    if (_active) return;
     _deactivate_when_all_files_sent = false;
     _active = true;
+  }
+  start_fdt_repeat_timer();
+  /* The files being sent are read and the packets are sent from the io_context: here when this is called from it, in its
+     thread otherwise. */
+  boost::asio::dispatch(_io_context, [this] {
+    if (!_active) return;
     /* The instance sent before may have expired while the transmission was halted, or while it was queued for a session
        that had not started: an object still to be sent is described again before its packets go out. */
     if (renew_fdt_for_unfinished_objects(true)) {
       send_fdt();
     }
-    start_fdt_repeat_timer();
     send_next_packet();
-  }
+  });
 }
 
 auto Transmitter::deactivate(bool finish_file_transmissions) -> void
@@ -1253,6 +1262,7 @@ auto Transmitter::deactivate(bool finish_file_transmissions) -> void
 
 auto Transmitter::_complete_deactivation() -> void
 {
+  const std::lock_guard<std::mutex> state_guard(_state_mutex);
   _deactivate_when_all_files_sent = false;
   _active = false;
   _fdt_timer.cancel();
@@ -1342,6 +1352,8 @@ auto Transmitter::can_compress_objects() -> bool
 
 auto Transmitter::start_fdt_repeat_timer() -> void
 {
+    const std::lock_guard<std::mutex> state_guard(_state_mutex);
+    if (!_active) return;
     _fdt_timer.expires_after(std::chrono::seconds(_fdt_repeat_interval));
     _fdt_timer.async_wait( boost::bind(&Transmitter::fdt_send_tick, this, boost::placeholders::_1));
 }

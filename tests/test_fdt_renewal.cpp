@@ -165,6 +165,9 @@ namespace
     /// Runs a Transmitter on its own io_context for the given time.
     struct Sender {
         boost::asio::io_context io;
+        /* While the Transmitter is deactivated nothing is queued on the io_context, and run() would return: activate() sends from
+           the io_context's thread, so the thread has to be running when the transmission starts again. */
+        boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work{io.get_executor()};
         LibFlute::Transmitter tx;
         std::thread thread;
 
@@ -185,6 +188,7 @@ namespace
         ~Sender()
         {
             tx.deactivate();
+            work.reset();
             io.stop();
             if (thread.joinable()) {
                 thread.join();
