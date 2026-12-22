@@ -16,8 +16,10 @@
 //
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/udp.h>
+#include <sys/socket.h>
 #if HAVE_MMAP
 #include <sys/mman.h>
 #endif
@@ -53,7 +55,7 @@ namespace LibFlute {
 static void create_udp_pkt( char *udp_buffer, const boost::asio::ip::udp::endpoint &endpoint, const char *data, size_t data_len,
                             const boost::asio::ip::address &local_address );
 static void create_ip_hdr( char *ip_buffer, const boost::asio::ip::udp::endpoint &endpoint, size_t pkt_size,
-                           const boost::asio::ip::address &local_address );
+                           const boost::asio::ip::address &local_address, uint8_t traffic_class );
 static uint16_t calculate_sum( const uint8_t *buffer, size_t len );
 
 /** Fixed IP header length for the family in use: 20 bytes for an IPv4 header without options,
@@ -764,6 +766,31 @@ auto Transmitter::source_address(std::optional<boost::asio::ip::address> &&sourc
   return *this;
 }
 
+auto Transmitter::traffic_class(uint8_t traffic_class) -> Transmitter&
+{
+  // The dscpMarking has a mask of 0xFC, which leaves the two ECN bits out of what is marked.
+  // Basis: 3GPP TS 29.581 V19.3.0, Table 6.1.6.2.4-1.
+  const uint8_t marking = traffic_class & 0xFC;
+
+  /* The socket is the one the datagram is sent on: the outer datagram of a tunnel, or the datagram to the destination when
+     there is none. Its family decides the option; the descriptor is used as it is, so that this may be called while the
+     io_context sends. */
+  const int descriptor = _socket.native_handle();
+  int domain = 0;
+  socklen_t length = sizeof(domain);
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_DOMAIN, &domain, &length) != 0) {
+    throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()), "traffic_class");
+  }
+  const int value = marking;
+  const int result = domain == AF_INET6 ? ::setsockopt(descriptor, IPPROTO_IPV6, IPV6_TCLASS, &value, sizeof(value))
+                                        : ::setsockopt(descriptor, IPPROTO_IP, IP_TOS, &value, sizeof(value));
+  if (result != 0) {
+    throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()), "traffic_class");
+  }
+  _traffic_class = marking;
+  return *this;
+}
+
 auto Transmitter::enable_ipsec(uint32_t spi, const std::string& key, const std::string& auth_key) -> void
 {
   IpSec::enable_esp(spi, _mcast_address, _endpoint.port(), IpSec::Direction::Out, key,
@@ -1183,7 +1210,7 @@ auto Transmitter::send_next_packet() -> void
         auto tunnel_data = std::make_shared<std::vector<char>>(data_size);
         auto local_address = _source_address ? _source_address.value() : _tunnel_local_address;
         create_udp_pkt(tunnel_data->data() + ip_hdr_len, _endpoint, packet->data(), packet->size(), local_address);
-        create_ip_hdr(tunnel_data->data(), _endpoint, data_size, local_address);
+        create_ip_hdr(tunnel_data->data(), _endpoint, data_size, local_address, _traffic_class);
 
         _socket.async_send_to(
             boost::asio::buffer(*tunnel_data), _tunnel_endpoint.value(),
@@ -1335,7 +1362,7 @@ auto Transmitter::send_close_session_packet() -> void
     auto local_address = _source_address ? _source_address.value() : _tunnel_local_address;
     create_udp_pkt(tunnel_data->data() + ip_hdr_len, _endpoint, packet->data(), packet->size(),
                    local_address);
-    create_ip_hdr(tunnel_data->data(), _endpoint, data_size, local_address);
+    create_ip_hdr(tunnel_data->data(), _endpoint, data_size, local_address, _traffic_class);
 
     _socket.async_send_to(
         boost::asio::buffer(*tunnel_data), _tunnel_endpoint.value(),
@@ -1423,7 +1450,7 @@ static void create_udp_pkt(char *udp_buffer, const boost::asio::ip::udp::endpoin
   write_uint16_be(udp_bytes + 6, checksum);
 }
 
-static void create_ip_hdr(char *ip_buffer, const boost::asio::ip::udp::endpoint &endpoint, size_t pkt_size, const boost::asio::ip::address &local_address)
+static void create_ip_hdr(char *ip_buffer, const boost::asio::ip::udp::endpoint &endpoint, size_t pkt_size, const boost::asio::ip::address &local_address, uint8_t traffic_class)
 {
   auto *ip_bytes = reinterpret_cast<uint8_t*>(ip_buffer);
 
@@ -1431,7 +1458,12 @@ static void create_ip_hdr(char *ip_buffer, const boost::asio::ip::udp::endpoint 
     /* RFC 8200 clause 3 gives the header format. It is fixed at 40 bytes and carries no
        checksum field of its own, which is why the UDP checksum above is mandatory. */
     memset(ip_bytes, 0, 40);
-    ip_bytes[0] = 0x60; // version 6, traffic class high nibble zero
+    // The inner header of a tunnel carries the DSCP marking of the session, as the socket marks the outer one.
+    // Basis: 3GPP TS 29.581 V19.3.0, Table 6.1.6.2.4-1.
+    // The Traffic Class is split over the first two octets: its high nibble follows the version, its low nibble precedes the
+    // Flow Label, which stays zero.
+    ip_bytes[0] = static_cast<uint8_t>(0x60 | (traffic_class >> 4)); // version 6, traffic class high nibble
+    ip_bytes[1] = static_cast<uint8_t>((traffic_class & 0x0F) << 4); // traffic class low nibble, flow label zero
     write_uint16_be(ip_bytes + 4, static_cast<uint16_t>(pkt_size - 40)); // payload, excluding this header
     ip_bytes[6] = endpoint.protocol().protocol(); // next header
     ip_bytes[7] = 63; // hop limit, matching the IPv4 path's TTL below
@@ -1444,7 +1476,9 @@ static void create_ip_hdr(char *ip_buffer, const boost::asio::ip::udp::endpoint 
 
   memset(ip_bytes, 0, 20);
   ip_bytes[0] = 0x45; // IPv4, 20-byte header
-  ip_bytes[1] = 0;
+  // The inner header of a tunnel carries the DSCP marking of the session, as the socket marks the outer one.
+  // Basis: 3GPP TS 29.581 V19.3.0, Table 6.1.6.2.4-1.
+  ip_bytes[1] = traffic_class; // Type of Service
   write_uint16_be(ip_bytes + 2, static_cast<uint16_t>(pkt_size));
   write_uint16_be(ip_bytes + 4, 0);
   write_uint16_be(ip_bytes + 6, 0);

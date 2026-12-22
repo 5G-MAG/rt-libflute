@@ -653,6 +653,35 @@ namespace LibFlute {
      /**@}*/
 
      /**
+      * Get the traffic class of the packets
+      *
+      * @return The octet that is set as the IPv4 Type-of-Service or the IPv6 Traffic Class of what the Transmitter sends, 0
+      *         when none has been set.
+      */
+      uint8_t traffic_class() const { return _traffic_class; };
+
+     /**
+      * Set the traffic class of the packets
+      *
+      * Marks what the Transmitter sends, as the dscpMarking of an MBS Distribution Session asks of the MBSTF: @p traffic_class
+      * is the octet of the IPv4 Type-of-Service field or of the IPv6 Traffic Class field, with the DSCP in its six high bits.
+      * The two low bits, the ECN field, are outside the mask 0xFC that the marking is applied with and are sent as zero, so a
+      * value that has been masked already and one that has not give the same marking.
+      *
+      * The marking is applied to the UDP socket the packets are sent on (IP_TOS, or IPV6_TCLASS for an IPv6 socket), which is
+      * the datagram sent to the destination when no UDP tunnel is set and the outer datagram of the tunnel when it is, and
+      * to the IPv4 Type-of-Service or IPv6 Traffic Class of the inner IP header that is built for a tunnel. A packet that is
+      * sent after this returns carries it; the default is 0. May be called from any thread.
+      *
+      * @param traffic_class The octet to set, for example 0xB8 for the DSCP 46.
+      *
+      * @return This Transmitter object.
+      *
+      * @throw boost::system::system_error If the socket does not accept the marking; the previous marking then stays.
+      */
+      Transmitter &traffic_class(uint8_t traffic_class);
+
+     /**
       *  Enable IPSEC ESP encryption of FLUTE payloads.
       *
       *  @param spi Security Parameter Index value to use
@@ -912,6 +941,8 @@ namespace LibFlute {
       // percentage of a source block's k symbols. See kDefaultFecRedundancyLevel.
       uint32_t _fec_redundancy_level;
       std::atomic<bool> _deactivate_when_all_files_sent = false;
+      // The octet set by traffic_class(), already masked with 0xFC. Read by the thread that sends the packets.
+      std::atomic<uint8_t> _traffic_class{0};
   };
 
 } // end namespace LibFlute
