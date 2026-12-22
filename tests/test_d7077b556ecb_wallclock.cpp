@@ -225,6 +225,11 @@ TEST(WallClockTest_d7077b556ecb, ASourceMayBeInstalledWhileOtherThreadsReadTheCl
             }
         });
     }
+    // The rounds below take a fraction of a millisecond, and are over before a reader has been scheduled on a busy machine: the
+    // source is to be replaced while the clock is being read, so the first read is waited for.
+    while (reads.load() == 0) {
+        std::this_thread::yield();
+    }
     for (int round = 0; round < 200; ++round) {
         LibFlute::WallClock::set_source([round] { return std::chrono::system_clock::now() + std::chrono::seconds(round); });
         LibFlute::WallClock::reset_source();
