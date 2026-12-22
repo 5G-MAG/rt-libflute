@@ -825,6 +825,10 @@ namespace LibFlute {
       // is still being sent; returns whether it did, in which case send_fdt() is to be called. The FDT is left alone while
       // its own transmission is under way, unless replace_fdt_in_flight, which a transmission that starts again says.
       bool renew_fdt_for_unfinished_objects(bool replace_fdt_in_flight);
+      // Makes the FDT Instance that goes out next a new one when an object is about to be sent again after the objects had
+      // all been sent and the instance on the wire has expired, or is about to; returns whether it did, in which case
+      // send_fdt() is to be called. Called with _fdt_mutex held.
+      bool renew_fdt_for_object_starting_after_idle();
 
       void _complete_deactivation();
 

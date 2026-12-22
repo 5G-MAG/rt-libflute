@@ -60,6 +60,7 @@ add_flute_test_executable(flute_c5d650eecf62_raptor_repair_set_tests test_c5d650
 add_flute_test_executable(flute_fdt_carousel_tests test_fdt_carousel.cpp "fdt_carousel:")
 add_flute_test_executable(flute_fdt_order_tests test_fdt_order.cpp "fdt_order:")
 add_flute_test_executable(flute_fdt_renewal_tests test_fdt_renewal.cpp "fdt_renewal:")
+add_flute_test_executable(flute_6346aba7a2f9_fdt_retention_tests test_6346aba7a2f9_fdt_retention.cpp "6346aba7a2f9_fdt_retention:")
 add_flute_test_executable(flute_thread_safety_tests test_thread_safety.cpp "thread_safety:")
 add_flute_test_executable(flute_fdt_attribute_tests test_fdt_attributes.cpp "fdt_attributes:")
 add_flute_test_executable(flute_fdt_repair_attribute_tests test_fdt_repair_attributes.cpp "fdt_repair_attributes:")

@@ -963,7 +963,7 @@ auto Transmitter::send(const std::shared_ptr<Transmitter::FileDescription> &file
   // (fdt_send_tick) re-sends it regardless.
   {
     std::lock_guard<std::recursive_mutex> fdt_guard(_fdt_mutex);
-    if (_fdt->add(file->meta())) {
+    if (_fdt->add(file->meta()) || renew_fdt_for_object_starting_after_idle()) {
       send_fdt();
     }
   }
@@ -1019,6 +1019,23 @@ auto Transmitter::renew_fdt_for_unfinished_objects(bool replace_fdt_in_flight) -
 
   std::lock_guard<std::recursive_mutex> fdt_guard(_fdt_mutex);
   if (_fdt->file_entries().empty()) return false;
+  _fdt->renew();
+  return true;
+}
+
+auto Transmitter::renew_fdt_for_object_starting_after_idle() -> bool
+{
+  /* An object sent again after the others had all been sent must not go out while the only instance describing it has expired.
+     Basis: 3GPP TS 26.346 V19.3.0, clause 7.2.9. */
+  if (!_active || _fdt->file_entries().empty()) return false;
+  const uint64_t expires = _fdt->expires();
+  if (expires == 0 || expires > seconds_since_epoch() + _fdt_repeat_interval) return false;
+  {
+    std::lock_guard<std::mutex> guard(_files_mutex);
+    for (const auto& [toi, file] : _files) {
+      if (toi != 0 && file && !file->complete()) return false;
+    }
+  }
   _fdt->renew();
   return true;
 }
