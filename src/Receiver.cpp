@@ -26,6 +26,7 @@
 #include <arpa/inet.h>
 #include "spdlog/spdlog.h"
 #include "IpSec.h"
+#include "WallClock.h"
 
 namespace {
   // IPv6 multicast join (both plain join_group() and MCAST_JOIN_SOURCE_GROUP)
@@ -239,11 +240,12 @@ auto LibFlute::Receiver::arm_receive() -> void
 }
 
 namespace {
-  /** Current time on the NTP epoch, matching the base the FDT's Expires attribute uses. */
+  /** Current time on the NTP epoch, matching the base the FDT's Expires attribute uses. Read from the wallclock the
+      application installed, which is the host clock unless it says otherwise (see WallClock).
+      Basis: 3GPP TS 26.502 V19.6.0, clause 4.2.7. */
   auto ntp_seconds_now() -> uint64_t
   {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count() + 2'208'988'800;
+    return LibFlute::WallClock::ntp_seconds_now();
   }
 }
 
@@ -729,7 +731,7 @@ auto LibFlute::Receiver::remove_expired_files(unsigned max_age) -> void
   const std::lock_guard<std::mutex> lock(_files_mutex);
   for (auto it = _files.cbegin(); it != _files.cend();)
   {
-    auto age = time(nullptr) - it->second->received_at();
+    auto age = LibFlute::WallClock::unix_seconds_now() - it->second->received_at();
     if ( it->second->meta().content_location != "bootstrap.multipart"  && age > max_age) {
       it = _files.erase(it);
     } else {

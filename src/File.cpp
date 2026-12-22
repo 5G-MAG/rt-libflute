@@ -32,12 +32,13 @@
 #include "spdlog/fmt/fmt.h"
 #include "Transmitter.h"
 #include "File.h"
+#include "WallClock.h"
 
 namespace LibFlute {
 
 File::File(FileDeliveryTable::FileEntry entry)
   : _meta( std::move(entry) )
-  , _received_at( time(nullptr) )
+  , _received_at( WallClock::unix_seconds_now() )
   , _file_description()
 {
   spdlog::debug("Creating File from FileEntry");

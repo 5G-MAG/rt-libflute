@@ -46,6 +46,7 @@
 #include "IpSec.h"
 
 #include "Transmitter.h"
+#include "WallClock.h"
 
 namespace LibFlute {
 
@@ -777,10 +778,10 @@ auto Transmitter::handle_send_to(const boost::system::error_code& error) -> void
 
 auto Transmitter::seconds_since_epoch() -> uint64_t
 {
-  return std::chrono::duration_cast<std::chrono::seconds>(
-      std::chrono::system_clock::now().time_since_epoch()).count() +
-      2'208'988'800; /* add the difference in seconds between the Unix epoch (1 January 1970, 00:00:00 UTC)
-                        and the NTP epoch (1 January 1900, 00:00:00 UTC) */
+  /* The wallclock the application installed, the host clock by default (see WallClock), so the Expires of an FDT Instance
+     counts from the time the rest of the system runs on.
+     Basis: 3GPP TS 26.502 V19.6.0, clause 4.2.7. */
+  return WallClock::ntp_seconds_now();
 }
 
 auto Transmitter::send_fdt() -> void {

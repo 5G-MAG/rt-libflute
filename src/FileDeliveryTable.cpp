@@ -16,6 +16,7 @@
 //
 #include <stdexcept>
 #include "FileDeliveryTable.h"
+#include "WallClock.h"
 #include "tinyxml2.h"
 #include <chrono>
 #include <cstdio>
@@ -752,11 +753,12 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
 }
 
 namespace {
+  /* The wallclock the application installed, the host clock by default (see WallClock): the time that the Expires of an FDT
+     Instance is judged against, as Receiver::ntp_seconds_now() and Transmitter::seconds_since_epoch() read it.
+     Basis: 3GPP TS 26.502 V19.6.0, clause 4.2.7. */
   auto ntp_seconds_since_epoch() -> uint64_t
   {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count() +
-        2'208'988'800; /* Unix epoch -> NTP epoch offset, matching Transmitter::seconds_since_epoch() */
+    return LibFlute::WallClock::ntp_seconds_now();
   }
 }
 
