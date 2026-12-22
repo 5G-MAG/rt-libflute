@@ -264,6 +264,24 @@ namespace LibFlute {
       void put_recovered_bytes(uint64_t byte_offset, const std::vector<uint8_t>& data);
 
      /**
+      *  Take a complete copy of the object received out-of-band, e.g. by a unicast repair GET of the whole object from the
+      *  repair server (TS 26.517 cl.6.2.4.3.3 step 6, second alternative), and dismiss the data received over FLUTE for it.
+      *
+      *  Unlike put_recovered_bytes(), which only fills the symbols not yet received and leaves what was received as it is,
+      *  every symbol is taken from @p data and the symbols received over FLUTE are discarded. That is for a client that
+      *  prefers one copy of the object, from one source, over a mix of two. The MD5 check of the FDT, where it applies, is
+      *  run on the result as for an object received over FLUTE; an object that fails it is to be received again, and for a
+      *  Raptor object the decoders of its blocks begin again too, as if no symbol had arrived.
+      *
+      *  @param data The object as the repair server holds it: the object as it is carried in the FLUTE Session, so a content
+      *         encoded object (the repair object of a File with a Content-Encoding is the encoded one) is given encoded,
+      *         exactly fec_oti().transfer_length bytes.
+      *  @return Whether the object is complete() afterwards. False, with the File left as it was, when @p data is not
+      *          fec_oti().transfer_length bytes long; false, with every symbol dismissed, when the Content-MD5 does not hold.
+      */
+      bool put_complete_object(const std::vector<uint8_t>& data);
+
+     /**
       *  Get the sorted list of missing source symbol Encoding Symbol Identifiers (ESIs),
       *  as a flat index across the whole file rather than per-source-block-local -- i.e.
       *  block 0's K0 symbols are ESIs 0..K0-1, block 1's are K0..K0+K1-1, and so on,

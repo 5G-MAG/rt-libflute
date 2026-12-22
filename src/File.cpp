@@ -380,6 +380,32 @@ auto File::put_recovered_bytes(uint64_t byte_offset, const std::vector<uint8_t>&
   }
 }
 
+auto File::put_complete_object(const std::vector<uint8_t>& data) -> bool
+{
+  if (_meta.fec_oti.transfer_length == 0 || data.size() != _meta.fec_oti.transfer_length) return false;
+
+  // The unicast copy replaces what was received over FLUTE, which is dismissed with it.
+  // Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.3.3.
+  memcpy(_buffer, data.data(), data.size());
+  for (auto& block_entry : _source_blocks) {
+    for (auto& symbol_entry : block_entry.second.symbols) {
+      symbol_entry.second.complete = true;
+    }
+    check_source_block_completion(block_entry.first, block_entry.second);
+  }
+  check_file_completion();
+
+  /* An object that does not hold its Content-MD5 has been reset to incomplete by the check, and no symbol of it counts as
+     received. The decoders of a Raptor object are then to begin again too: what was given to them before is dismissed as
+     well, and would otherwise be decoded together with what arrives next. */
+  if (!_complete && is_raptor_family()) {
+    for (auto& block_entry : _source_blocks) {
+      setup_raptor_codec_for_block(block_entry.first, static_cast<uint32_t>(block_entry.second.symbols.size()));
+    }
+  }
+  return _complete;
+}
+
 auto File::calculate_partitioning() -> void
 {
   /* The Raptor family partitions by RFC 5053 clause 4.2 from its own scheme-specific parameters,
