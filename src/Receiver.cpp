@@ -29,6 +29,18 @@
 #include "WallClock.h"
 
 namespace {
+  // Runs a function when the scope it is declared in is left, by a return or by an exception.
+  template <typename F>
+  class AtScopeExit {
+    public:
+      explicit AtScopeExit(F function) : _function(std::move(function)) {}
+      AtScopeExit(const AtScopeExit&) = delete;
+      AtScopeExit& operator=(const AtScopeExit&) = delete;
+      ~AtScopeExit() { _function(); }
+    private:
+      F _function;
+  };
+
   // IPv6 multicast join (both plain join_group() and MCAST_JOIN_SOURCE_GROUP)
   // identifies the local interface by OS index, unlike IPv4's by-address
   // ip_mreq[_source]/join_group(v4,v4) -- so restoring v6 support alongside
@@ -418,6 +430,23 @@ auto LibFlute::Receiver::process_alc_datagram(char* data, size_t bytes_recvd,
        calling this, so arming here would leave two outstanding reads on the plain socket, and would
        arm the plain socket from a datagram that arrived through the tunnel. */
     spdlog::trace("Received {} bytes", bytes_recvd);
+    /* The time the packet arrived, read before anything that can take time (the lock, the parsing, the decoding): it is the
+       reception time that is reported with the first packet of an object. On the wallclock the application installed. */
+    const auto received_at = LibFlute::WallClock::now();
+    /* The first packet of an object is reported when the packet has been processed and _files_mutex has been released, which
+       the order of destruction gives: this is declared before the lock is taken and so runs after it is released. The
+       callback may therefore call back into the Receiver. A callback that throws does not stop the reception. */
+    std::shared_ptr<LibFlute::File> first_packet_of;
+    const AtScopeExit report_first_packet([this, &first_packet_of, received_at] {
+      if (!first_packet_of || !_first_packet_cb) return;
+      try {
+        _first_packet_cb(first_packet_of, received_at);
+      } catch (const std::exception& ex) {
+        spdlog::warn("The first packet callback threw: {}", ex.what());
+      } catch (...) {
+        spdlog::warn("The first packet callback threw");
+      }
+    });
     /* The source is checked before the packet is parsed, so traffic that is not this session's
        cannot reach the parser at all, let alone influence how a parse failure is handled.
 
@@ -578,6 +607,14 @@ auto LibFlute::Receiver::process_alc_datagram(char* data, size_t bytes_recvd,
           for (const auto& symbol : encoding_symbols) {
             spdlog::debug("received TOI {} SBN {} ID {}", alc.toi(), symbol.source_block_number(), symbol.id() );
             _files[alc.toi()]->put_symbol(symbol);
+          }
+
+          // The in-session repair back-off of an object counts from its first packet, so the application is told when it comes.
+          // Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.3.2.
+          // The first packet is the first one taken in: not the FDT (TOI 0), and not a packet that did not parse or whose
+          // symbols were refused above.
+          if (alc.toi() != 0 && _files[alc.toi()]->note_packet_received(received_at)) {
+            first_packet_of = _files[alc.toi()];
           }
 
           auto file = _files[alc.toi()].get();

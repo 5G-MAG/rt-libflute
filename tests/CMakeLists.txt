@@ -69,6 +69,7 @@ add_flute_test_executable(flute_receiver_expiry_tests test_receiver_expiry.cpp "
 add_flute_test_executable(flute_receiver_fdt_expiry_callback_tests test_receiver_fdt_expiry_callback.cpp "receiver_fdt_expiry_callback:")
 add_flute_test_executable(flute_d7077b556ecb_wallclock_tests test_d7077b556ecb_wallclock.cpp "d7077b556ecb_wallclock:")
 add_flute_test_executable(flute_9172573cfbe5_traffic_class_tests test_9172573cfbe5_traffic_class.cpp "9172573cfbe5_traffic_class:")
+add_flute_test_executable(flute_8880d0636e44_first_packet_tests test_8880d0636e44_first_packet.cpp "8880d0636e44_first_packet:")
 add_flute_test_executable(flute_receiver_tunnel_tests test_receiver_tunnel.cpp "e2e:receiver_tunnel:")
 add_flute_test_executable(flute_ipsec_tests test_ipsec.cpp "ipsec:")
 add_flute_test_executable(flute_example_tests test_examples.cpp "examples:")

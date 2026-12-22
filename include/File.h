@@ -16,14 +16,19 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <atomic>
+#include <chrono>
+#include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include "AlcPacket.h"
 #include "FileDeliveryTable.h"
 #include "EncodingSymbol.h"
 #include "Transmitter.h"
 #include "fec/FecBlockCodec.h"
 #include "fec/RaptorCodec.h"
+#include "WallClock.h"
 
 namespace LibFlute {
   /**
@@ -167,6 +172,30 @@ namespace LibFlute {
       *  Timestamp of file reception
       */
       unsigned long received_at() const { return _received_at; };
+
+     /**
+      *  The reception time of the first packet of this object, on the wallclock the library reads (WallClock::now()) at the
+      *  moment the packet arrived. Empty while no packet of the object has been received. Set by the Receiver, which reports
+      *  it through Receiver::register_first_packet_callback(); it may be read from any thread.
+      *
+      *  The time is that of the first packet the Receiver took in for the object: a packet that arrived before the FDT
+      *  Instance describing the object (and that carried no EXT_FTI) was not taken in, and is not the first packet.
+      */
+      std::optional<WallClock::time_point> first_packet_at() const {
+        const auto count = _first_packet_at.load();
+        if (count == no_packet) return std::nullopt;
+        return WallClock::time_point(WallClock::time_point::duration(count));
+      };
+
+     /**
+      *  Record that a packet of this object was received at @p at. Only the first call keeps its time.
+      *
+      *  @return Whether this was the first packet of the object.
+      */
+      bool note_packet_received(WallClock::time_point at) {
+        auto expected = no_packet;
+        return _first_packet_at.compare_exchange_strong(expected, at.time_since_epoch().count());
+      };
 
      /**
       *  Log access to the file by incrementing a counter
@@ -346,6 +375,10 @@ namespace LibFlute {
       LibFlute::FileDeliveryTable::FileEntry _meta;
       uint64_t _fdt_expiry = 0;
       unsigned long _received_at;
+      // The count of the first packet's time on WallClock's time_point, or no_packet. Atomic: the Receiver sets it, an
+      // application reads it from its own thread.
+      static constexpr WallClock::time_point::duration::rep no_packet = std::numeric_limits<WallClock::time_point::duration::rep>::min();
+      std::atomic<WallClock::time_point::duration::rep> _first_packet_at{no_packet};
       unsigned _access_count = 0;
 
       uint16_t _fdt_instance_id = 0;

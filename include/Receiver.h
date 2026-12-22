@@ -26,6 +26,7 @@
 #include <vector>
 #include "File.h"
 #include "FileDeliveryTable.h"
+#include "WallClock.h"
 
 namespace LibFlute {
   /**
@@ -64,6 +65,26 @@ namespace LibFlute {
       *  @param expires The Expires of that instance, in seconds since the NTP epoch
       */
       typedef std::function<void(uint32_t fdt_instance_id, uint64_t expires)> fdt_expiry_callback_t;
+
+     /**
+      *  Definition of a callback invoked when the first packet of an object has been received, registered through
+      *  ::register_first_packet_callback.
+      *
+      *  It is called once for each File the Receiver holds, for the first packet that is taken in for it, and not for the FDT
+      *  (TOI 0). The callback runs on the io_context that the Receiver was given, after the packet has been processed and
+      *  outside the lock of the Receiver, so it may call back into the Receiver. For an object that this packet completes
+      *  the completion callback has run already: the File is complete() and no longer in ::file_list. Packets that the
+      *  Receiver drops (an object that no FDT Instance describes yet and whose packet carries no EXT_FTI, an FDT Instance that
+      *  has expired, a packet that does not parse) are not first packets. A File that is made again for the same TOI (an
+      *  object that failed its Content-MD5, a TOI described anew by another object) is a new object, and has a first packet
+      *  of its own.
+      *
+      *  @param file The File whose first packet was received; File::first_packet_at() gives the same time
+      *  @param first_packet_at The reception time of the packet, read on WallClock at the moment it arrived: an MBS Client that
+      *         has installed its synchronised wallclock there gets the time that it needs for the back-off of the in-session
+      *         object repair (TS 26.517 V19.3.0 clause 6.2.4.3.2)
+      */
+      typedef std::function<void(std::shared_ptr<LibFlute::File> file, WallClock::time_point first_packet_at)> first_packet_callback_t;
 
      /**
       *  Definition of the caller-supplied hook that locates the ALC/LCT payload inside a
@@ -213,6 +234,16 @@ namespace LibFlute {
       void register_close_notification_callback(close_notification_callback_t cb) { _close_cb = cb; };
 
      /**
+      *  Register a callback for the first packet received of each object.
+      *
+      *  See first_packet_callback_t for when it is called and what it is given. Like the other callbacks it is to be
+      *  registered before the packets come.
+      *
+      *  @param cb Function to call when the first packet of an object has been received
+      */
+      void register_first_packet_callback(first_packet_callback_t cb) { _first_packet_cb = cb; };
+
+     /**
       *  Register a callback for the expiry of the FDT Instance most recently received.
       *
       *  The callback runs on the io_context that the Receiver was given, when the Expires time of that instance has
@@ -298,6 +329,7 @@ namespace LibFlute {
       completion_callback_t _completion_cb = nullptr;
       close_notification_callback_t _close_cb = nullptr;
       fdt_expiry_callback_t _fdt_expiry_cb = nullptr;
+      first_packet_callback_t _first_packet_cb = nullptr;
       boost::asio::steady_timer _fdt_expiry_timer;
       // Counts the waits for an FDT expiry, guarded by _files_mutex: a wait whose handler was already queued when a
       // newer instance was accepted runs anyway, and finds its number out of date.
