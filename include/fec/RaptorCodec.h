@@ -75,6 +75,12 @@ class RaptorCodec : public FecBlockCodec {
     /// Decoder: once can_decode(), recover all K source symbols.
     std::vector<std::vector<uint8_t>> decode_source_symbols() override;
 
+    /// Decoder: the fewest of the missing source symbols whose reception completes the decoding matrix, given the source
+    /// and repair symbols received so far (TR 26.946 clause 6.1.3.1 gives one way to find such a set; any set of the same
+    /// size is as minimal). Each missing source symbol is a row of the generator matrix; the rows are taken in ascending
+    /// ESI order and one is kept when it adds to the rank of the matrix. Empty when the block can already be decoded.
+    std::vector<uint32_t> minimal_source_symbols_for_recovery(const std::vector<uint32_t>& missing_source_esis) const override;
+
   private:
     PreCodeParams _params;
     GF2LinearSystem _system;

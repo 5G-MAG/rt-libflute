@@ -224,7 +224,10 @@ namespace LibFlute {
       *  idempotency put_symbol() already has. Runs the identical completion bookkeeping
       *  put_symbol() does (check_source_block_completion()/check_file_completion()), so a file
       *  completed entirely (or partly) via recovered bytes reports complete() and passes its own
-      *  MD5 check exactly like one completed entirely over FLUTE.
+      *  MD5 check exactly like one completed entirely over FLUTE. For a Raptor block each symbol
+      *  recovered is also given to the block's decoder, so a block that has received repair symbols
+      *  is completed by the source symbols missing_symbol_esis() named (TS 26.517 cl.6.2.4.6: the
+      *  originally received symbols and those recovered are decoded together).
       *
       *  @param byte_offset Offset into the file's own byte buffer where `data` starts.
       *  @param data The recovered bytes.
@@ -243,15 +246,14 @@ namespace LibFlute {
       *  For Compact-No-Code FEC (a single source block, RFC 5052), this is exactly what
       *  TS 26.517 cl.6.2.4.5 asks for: the source symbols not yet received.
       *
-      *  For Raptor/RaptorQ, this returns every missing source symbol across all blocks --
-      *  a correct, always-sufficient set for recovery, but NOT necessarily the *minimal*
-      *  one TS 26.517 cl.6.2.4.5 describes for that scheme (which additionally accounts
-      *  for already-received REPAIR symbols reducing how many source symbols are still
-      *  actually needed, per TR 26.946 cl.6.1.3.1's decoder-rank-aware method -- that
-      *  refinement needs the FEC decoder's internal linear-dependency state, which this
-      *  method does not inspect). Returning this superset is a bandwidth-efficiency gap
-      *  for Raptor/RaptorQ repair requests, not a correctness one: the extra byte ranges
-      *  it implies are simply not strictly necessary, never wrong.
+      *  For Raptor, the list is the minimal set that TS 26.517 cl.6.2.4.5 asks for: the fewest missing source
+      *  symbols that, combined with every symbol already received (repair symbols included), let the Raptor decoder
+      *  recover the block, taken block by block. Its size is the number of independent symbols the block still lacks;
+      *  a block that has received no repair symbol lacks as many as it is missing, so nothing is left out there. A
+      *  set that has the same size is as minimal (the NOTE of that clause), so the ESIs chosen are the first ones, in
+      *  ascending order, that each add to what the decoder knows. The symbols received are not changed by the call.
+      *  Feed what the repair server returns to put_recovered_bytes(): the Raptor decoder then supplies the source
+      *  symbols that were not asked for.
       */
       std::vector<uint32_t> missing_symbol_esis() const;
 
@@ -275,6 +277,8 @@ namespace LibFlute {
         std::map<uint16_t, Symbol> symbols;
       };
 
+      // Raptor, receive side: once the block's decoder can decode, fill in the source symbols that never arrived.
+      void raptor_fill_missing_from_decoder(FecBlockCodec& codec, SourceBlock& block);
       void check_source_block_completion(uint16_t source_block_number, SourceBlock& block);
       void check_file_completion();
 

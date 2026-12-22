@@ -14,6 +14,7 @@
 // under the License.
 //
 #include "fec/RaptorCodec.h"
+#include <algorithm>
 #include <stdexcept>
 
 namespace LibFlute {
@@ -133,6 +134,33 @@ std::vector<std::vector<uint8_t>> RaptorCodec::decode_source_symbols() {
     source.push_back(std::move(sym));
   }
   return source;
+}
+
+std::vector<uint32_t> RaptorCodec::minimal_source_symbols_for_recovery(const std::vector<uint32_t>& missing_source_esis) const {
+  std::vector<uint32_t> ascending = missing_source_esis;
+  std::sort(ascending.begin(), ascending.end());
+  ascending.erase(std::unique(ascending.begin(), ascending.end()), ascending.end());
+  for (uint32_t esi : ascending) {
+    if (esi >= _params.K) throw std::out_of_range("RaptorCodec: a source symbol ESI must be below K");
+  }
+  // When the block lacks as many independent symbols as there are source symbols missing, every one of them is needed (a
+  // block that has received no repair symbol is in this case) and there is nothing to choose.
+  if (ascending.size() <= _system.num_unknowns() - _system.rank()) return ascending;
+  std::vector<std::vector<uint32_t>> rows;
+  rows.reserve(ascending.size());
+  for (uint32_t esi : ascending) {
+    rows.push_back(lt_indices(esi, _params));
+  }
+  auto kept = _system.select_completing_equations(rows);
+  if (!kept) {
+    // Cannot happen: with every source symbol the matrix is determined (see compute_intermediate_symbols()). Asking for all
+    // of them is still correct if it somehow did.
+    return ascending;
+  }
+  std::vector<uint32_t> result;
+  result.reserve(kept->size());
+  for (size_t index : *kept) result.push_back(ascending[index]);
+  return result;
 }
 
 } // namespace Raptor

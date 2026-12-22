@@ -1000,8 +1000,8 @@ TEST(EncodedObjectTransferLengthTest, AnExplicitTransferLengthAlwaysWins) {
 // ESIs as its input; these confirm the accessor added for that (A3.9)
 // actually produces one, both within a single source block (the
 // Compact-No-Code case cl.6.2.4.5 exactly specifies) and across multiple
-// blocks (the Raptor/RaptorQ superset case, per the accessor's own
-// documented non-minimality caveat).
+// blocks. The Raptor case, where received repair symbols reduce the set, is
+// in test_c5d650eecf62_raptor_repair_set.cpp.
 // ---------------------------------------------------------------------------
 TEST(MissingSymbolEsis, CompleteFileHasNoMissingSymbols) {
   const size_t data_len = 100;

@@ -46,6 +46,14 @@ class FecBlockCodec {
 
     /// Decoder: once can_decode(), recover all K source symbols.
     virtual std::vector<std::vector<uint8_t>> decode_source_symbols() = 0;
+
+    /// Decoder: of the source symbols named by `missing_source_esis` (ESIs below K that have not been received), the
+    /// fewest that, together with every symbol received so far, let the decoder recover the block. This is what a client
+    /// asks an object repair server for. The default is every one of them, which always suffices; a scheme overrides it
+    /// when the symbols it has already received (repair symbols included) reduce the number of source symbols it needs.
+    virtual std::vector<uint32_t> minimal_source_symbols_for_recovery(const std::vector<uint32_t>& missing_source_esis) const {
+      return missing_source_esis;
+    }
 };
 
 } // namespace LibFlute

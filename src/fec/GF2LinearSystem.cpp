@@ -139,6 +139,41 @@ bool GF2LinearSystem::add_equation(const std::vector<uint32_t>& columns, std::ve
   return true;
 }
 
+std::optional<std::vector<size_t>> GF2LinearSystem::select_completing_equations(
+    const std::vector<std::vector<uint32_t>>& candidates) const {
+  std::vector<size_t> kept;
+  if (fully_determined()) return kept;
+
+  // The pivot rows of the system as they stand (the bits only: the right-hand sides play no part in the rank), then the
+  // ones kept. Every row has its pivot as its lowest set bit, so a pass over the columns in ascending order reduces a new
+  // row against all of them; see add_equation().
+  std::vector<std::vector<uint64_t>> pivot_bits(_num_unknowns);
+  for (uint32_t c = 0; c < _num_unknowns; c++) {
+    if (_row_of_pivot[c] >= 0) pivot_bits[c] = _rows[_row_of_pivot[c]].bits;
+  }
+  uint32_t rank = _rank;
+
+  for (size_t i = 0; i < candidates.size() && rank < _num_unknowns; i++) {
+    std::vector<uint64_t> bits(_words_per_row, 0);
+    for (uint32_t col : candidates[i]) {
+      if (col >= _num_unknowns) {
+        throw std::out_of_range("GF2LinearSystem: equation references unknown index out of range");
+      }
+      toggle_bit(bits, col);
+    }
+    for (uint32_t c = 0; c < _num_unknowns; c++) {
+      if (!pivot_bits[c].empty() && test_bit(bits, c)) xor_bits(bits, pivot_bits[c]);
+    }
+    int pivot = lowest_set_bit(bits);
+    if (pivot < 0) continue; // dependent on the system and on the ones kept
+    pivot_bits[pivot] = std::move(bits);
+    kept.push_back(i);
+    rank++;
+  }
+  if (rank < _num_unknowns) return std::nullopt;
+  return kept;
+}
+
 const std::vector<uint8_t>& GF2LinearSystem::solved_value(uint32_t index) const {
   if (index >= _num_unknowns) throw std::out_of_range("GF2LinearSystem: unknown index out of range");
   if (!fully_determined()) throw std::logic_error("GF2LinearSystem: system is not fully determined yet");

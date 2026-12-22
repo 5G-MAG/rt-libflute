@@ -76,6 +76,15 @@ class GF2LinearSystem {
     /// (e.g. "do we have enough equations yet").
     bool add_equation(const std::vector<uint32_t>& columns, std::vector<uint8_t> rhs);
 
+    /// Of the candidate equations (each a set of columns as add_equation() takes it, with no right-hand side), picks the
+    /// fewest that make the system fully determined if they are added to it. The system itself is not changed.
+    ///
+    /// The candidates are taken in the order given; one is kept when it is independent of the system and of the ones kept
+    /// before it. That keeps exactly num_unknowns() - rank() candidates, which is the fewest that any selection can need:
+    /// each equation raises the rank by at most one. Returns the indices into `candidates` of the ones kept, in order, or
+    /// std::nullopt when all the candidates together still leave the system short of fully determined.
+    std::optional<std::vector<size_t>> select_completing_equations(const std::vector<std::vector<uint32_t>>& candidates) const;
+
     /// Once fully_determined(), returns the solved value for unknown `index`.
     /// Throws std::logic_error if called before the system is fully
     /// determined, or std::out_of_range for an invalid index.

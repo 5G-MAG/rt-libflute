@@ -220,20 +220,23 @@ auto File::put_symbol( const EncodingSymbol& symbol ) -> void
   }
 
   if (codec->can_decode()) {
-    bool any_missing = std::any_of(source_block.symbols.begin(), source_block.symbols.end(),
-                                    [](const auto& s) { return !s.second.complete; });
-    if (any_missing) {
-      auto decoded = codec->decode_source_symbols();
-      for (uint32_t i = 0; i < k; i++) {
-        auto& s = source_block.symbols[i];
-        if (!s.complete) {
-          memcpy(s.data, decoded[i].data(), std::min(s.length, decoded[i].size()));
-          s.complete = true;
-        }
-      }
-    }
+    raptor_fill_missing_from_decoder(*codec, source_block);
     check_source_block_completion(symbol.source_block_number(), source_block);
     check_file_completion();
+  }
+}
+
+auto File::raptor_fill_missing_from_decoder(FecBlockCodec& codec, SourceBlock& block) -> void
+{
+  bool any_missing = std::any_of(block.symbols.begin(), block.symbols.end(),
+                                  [](const auto& s) { return !s.second.complete; });
+  if (!any_missing) return;
+  auto decoded = codec.decode_source_symbols();
+  for (auto& [esi, symbol] : block.symbols) {
+    if (!symbol.complete) {
+      memcpy(symbol.data, decoded[esi].data(), std::min(symbol.length, decoded[esi].size()));
+      symbol.complete = true;
+    }
   }
 }
 
@@ -299,10 +302,21 @@ auto File::missing_symbol_esis() const -> std::vector<uint32_t>
   uint32_t global_base = 0;
   for (const auto& block_entry : _source_blocks) {
     const SourceBlock& block = block_entry.second;
+    std::vector<uint32_t> block_missing;
     for (const auto& symbol_entry : block.symbols) {
       if (!symbol_entry.second.complete) {
-        missing.push_back(global_base + static_cast<uint32_t>(symbol_entry.first));
+        block_missing.push_back(static_cast<uint32_t>(symbol_entry.first));
       }
+    }
+    /* Repair symbols already received reduce what a Raptor block needs, so the repair server is asked for the minimal set.
+       Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.5. */
+    if (is_raptor_family() && !block_missing.empty()) {
+      if (auto codec = _raptor_codecs.find(block_entry.first); codec != _raptor_codecs.end()) {
+        block_missing = codec->second->minimal_source_symbols_for_recovery(block_missing);
+      }
+    }
+    for (uint32_t esi : block_missing) {
+      missing.push_back(global_base + esi);
     }
     global_base += static_cast<uint32_t>(block.symbols.size());
   }
@@ -335,12 +349,28 @@ auto File::put_recovered_bytes(uint64_t byte_offset, const std::vector<uint8_t>&
             target_symbol.complete = true;
             block_touched = true;
             touched_any = true;
+            /* A recovered symbol is a received source symbol: the block's decoder takes it and supplies those not asked for.
+               Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.6. */
+            if (is_raptor_family()) {
+              auto codec = _raptor_codecs.find(block_entry.first);
+              if (codec != _raptor_codecs.end() && !codec->second->can_decode()) {
+                std::vector<uint8_t> padded(T, 0);
+                memcpy(padded.data(), data.data() + data_pos, std::min<size_t>(target_symbol.length, T));
+                codec->second->add_received_symbol(static_cast<uint32_t>(symbol_entry.first), padded);
+              }
+            }
           }
         }
       }
     }
     global_base += static_cast<uint32_t>(block.symbols.size());
     if (block_touched) {
+      if (is_raptor_family()) {
+        auto codec = _raptor_codecs.find(block_entry.first);
+        if (codec != _raptor_codecs.end() && codec->second->can_decode()) {
+          raptor_fill_missing_from_decoder(*codec->second, block);
+        }
+      }
       check_source_block_completion(block_entry.first, block);
     }
   }
