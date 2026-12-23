@@ -475,6 +475,10 @@ namespace LibFlute {
       *
       *  @throw boost::system::system_error When @p source_address is given a value and @p tunnel_endpoint has no value and the
       *                            address in @p source_address could not be bound as the local end of the connection.
+      *  @throw std::runtime_error When @p tunnel_endpoint is of the other IP version than @p destination_address and
+      *                            @p source_address has no value: the outer datagram is sent on a socket of the version of the tunnel
+      *                            endpoint, the encapsulated one is of the version of the destination, and the address the outer one
+      *                            leaves from cannot be the source of the encapsulated one.
       */
       Transmitter( const std::string& destination_address,
           short port, uint64_t tsi, unsigned short mtu,
@@ -549,8 +553,16 @@ namespace LibFlute {
       *
       * Sets the UDP tunnel endpoint to be the optional @p new_tunnel_endpoint. This moves the value from @p new_tunnel_endpoint.
       *
+      * The socket the packets are sent on follows the IP version of the tunnel endpoint, and is opened again when the new one is of the other
+      * version, with the marking of the session. The room in a packet is that of the new endpoint, but the symbol length of the FEC OTI is the
+      * one set when the Transmitter was constructed, so a change that makes the room smaller (a longer outer IP header) is not followed by
+      * objects of more than one symbol.
+      *
       * @param new_tunnel_endpoint The optional UDP tunnel endpoint to set.
       * @return This Transmitter object.
+      *
+      * @throw std::runtime_error When @p new_tunnel_endpoint is of the other IP version than the destination and there is no source address;
+      *                           nothing is changed.
       */
       Transmitter &udp_tunnel_address(std::optional<boost::asio::ip::udp::endpoint> &&new_tunnel_endpoint);
 
@@ -647,6 +659,8 @@ namespace LibFlute {
       * @return This Transmitter object.
       *
       * @throw boost::system::system_error If UDP tunnel is not used and the UDP socket cannot be bound to @p source.
+      * @throw std::runtime_error If @p source has no value while the UDP tunnel endpoint is of the other IP version than the destination:
+      *                           the source of the encapsulated packets is then needed.
       */
       Transmitter &source_address(const std::optional<boost::asio::ip::address> &source);
       Transmitter &source_address(std::optional<boost::asio::ip::address> &&source);
@@ -864,6 +878,12 @@ namespace LibFlute {
       void file_transmitted(uint32_t toi);
 
       void handle_send_to(const boost::system::error_code& error);
+
+      /** Sets up the socket when it is opened: loopback and address reuse, the source address it is bound to where there is no tunnel, and
+       *  the marking of the session. Called with the socket lock held, or from the constructor. */
+      void configure_socket();
+      /** Sets the Type-of-Service or Traffic Class of the socket, by the family it is open for. Called with the socket lock held. */
+      void mark_socket(uint8_t marking);
       boost::asio::ip::udp::endpoint _endpoint;
       std::optional<boost::asio::ip::address> _source_address;
 
@@ -935,6 +955,9 @@ namespace LibFlute {
       uint32_t _rate_limit = 0;
       std::optional<boost::asio::ip::udp::endpoint> _tunnel_endpoint = std::nullopt;
       boost::asio::ip::address _tunnel_local_address;
+      // Guards the socket and the tunnel endpoint it follows, which udp_tunnel_address() changes together while the io_context sends, and the
+      // marking of the socket. Nothing is taken while holding it, and it is not held across a wait.
+      std::mutex _socket_mutex;
 
       std::atomic<bool> _active;
       // FEC redundancy level applied to content objects of this session, as a

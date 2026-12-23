@@ -64,6 +64,50 @@ static uint16_t calculate_sum( const uint8_t *buffer, size_t len );
  *  RFC 8200 clause 8.3: "an upper-layer protocol must take into account the larger size of the
  *  IPv6 header relative to the IPv4 header." */
 static size_t ip_header_length(bool is_v6) { return is_v6 ? 40 : 20; }
+
+/** What a symbol may carry when a datagram of @p mtu octets leaves for the destination: the IP and UDP headers, the ALC header with EXT_FDT and
+ *  EXT_FTI, and the SBN and ESI of compact no-code FEC come off the path's MTU. Through a tunnel the headers of the outer datagram, of the family
+ *  of the tunnel endpoint, come off too, besides those of the inner one, of the family of the destination. */
+static uint32_t symbol_room(size_t mtu, bool destination_is_v6, const std::optional<boost::asio::ip::udp::endpoint> &tunnel_endpoint)
+{
+  size_t headers = ip_header_length(destination_is_v6) + // IP header, v4 or v6
+                   8 + // UDP header
+                   32 + // ALC Header with EXT_FDT and EXT_FTI
+                   4; // SBN and ESI for compact no-code FEC
+  if (tunnel_endpoint) {
+    // Remove extra overhead for UDP tunnelling, if set
+    headers += ip_header_length(tunnel_endpoint->address().is_v6()) + // IP header, v4 or v6
+               8; // UDP header
+  }
+  return static_cast<uint32_t>(mtu - headers);
+}
+
+/** The address family a socket was opened for, AF_INET or AF_INET6. */
+static int socket_domain(int descriptor)
+{
+  int domain = 0;
+  socklen_t length = sizeof(domain);
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_DOMAIN, &domain, &length) != 0) {
+    throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()), "socket_domain");
+  }
+  return domain;
+}
+
+/** The inner datagram of a tunnel is sent to the destination, so it is of the destination's family and so is its source. A source address that
+ *  is not given is the one the outer datagram leaves from, which is of the tunnel endpoint's family: that is the source of the inner datagram
+ *  only where the families are the same, and otherwise the source address has to be given.
+ *
+ *  @throw std::runtime_error When the tunnel endpoint is of the other family than the destination and there is no source address. */
+static void check_tunnel_source(const std::optional<boost::asio::ip::udp::endpoint> &tunnel_endpoint,
+                                const std::optional<boost::asio::ip::address> &source_address,
+                                const boost::asio::ip::udp::endpoint &destination)
+{
+  if (tunnel_endpoint && !source_address && tunnel_endpoint->address().is_v6() != destination.address().is_v6()) {
+    throw std::runtime_error(
+        "a tunnel endpoint of another IP version than the destination needs a source address for the encapsulated packets");
+  }
+}
+
 static void write_uint16_be( uint8_t *buffer, uint16_t value );
 static void write_uint32_be( uint8_t *buffer, uint32_t value );
 
@@ -527,7 +571,9 @@ Transmitter::Transmitter ( const std::string& destination_address, short port,
     : _endpoint(boost::asio::ip::make_address(destination_address), port)
     , _source_address()
     , _profile(profile)
-    , _socket(io_context, _endpoint.protocol())
+    // The outer datagram of a tunnel is sent to the tunnel endpoint, whatever the family of the encapsulated destination, so the socket is of the endpoint's.
+    // Basis: 3GPP TS 29.571 V19.8.0, clause 5.2.4.22.
+    , _socket(io_context, tunnel_endpoint ? tunnel_endpoint->protocol() : _endpoint.protocol())
     , _io_context(io_context)
     , _send_timer(io_context)
     , _fdt_timer(io_context)
@@ -562,48 +608,16 @@ Transmitter::Transmitter ( const std::string& destination_address, short port,
   if (source_address) {
     _source_address = boost::asio::ip::make_address(source_address.value());
   }
-  _max_payload = mtu -
-    ip_header_length(_endpoint.address().is_v6()) - // IP header, v4 or v6
-     8 - // UDP header
-    32 - // ALC Header with EXT_FDT and EXT_FTI
-     4;  // SBN and ESI for compact no-code FEC
+  _max_payload = symbol_room(mtu, _endpoint.address().is_v6(), _tunnel_endpoint);
   if (_tunnel_endpoint.has_value()) {
-    // Remove extra overhead for UDP tunnelling, if set
-    _max_payload -= ip_header_length(_endpoint.address().is_v6()) + // IP header, v4 or v6
-                    8; // UDP header
+    check_tunnel_source(_tunnel_endpoint, _source_address, _endpoint);
     boost::asio::ip::udp::socket local_socket(_io_context, _tunnel_endpoint.value().protocol());
     local_socket.connect(_tunnel_endpoint.value());
     _tunnel_local_address = local_socket.local_endpoint().address();
   }
   uint32_t max_source_block_length = 64;
 
-  _socket.set_option(boost::asio::ip::multicast::enable_loopback(true));
-  _socket.set_option(boost::asio::ip::udp::socket::reuse_address(true));
-
-  /* The un-tunnelled carriage sends straight to the announced destination, usually a multicast
-     group, and that send has to originate from the configured source address or a receiver
-     filtering on the announced source (an SDP a=source-filter, say) never matches it.
-
-     Not under a tunnel. There the source address is the inner header's source, written by
-     create_ip_hdr(), and need not name a local interface at all: the encapsulated source may be the
-     application provider's while this sender sits on another network. Binding the socket to it would
-     fail in that case, and otherwise steers the outer datagram by an address that does not govern
-     it. The outer datagram is left to normal routing, which is what the any address gives. */
-  if (_source_address && !_tunnel_endpoint) {
-    _socket.bind(boost::asio::ip::udp::endpoint(_source_address.value(),0));
-    // bind() only sets the packet's claimed source address; it does not choose which interface a
-    // multicast send actually goes out on. Without IP_MULTICAST_IF (boost's outbound_interface),
-    // the kernel picks the default route's interface for every multicast send regardless of the
-    // bound source (confirmed live: `ip route get <group>` with no source hint resolves to the
-    // machine's default-route interface, not the one implied by _source_address; the same query
-    // with `from <_source_address>` resolves correctly, which is what a bound send does NOT
-    // consult for multicast). code-derived, no spec claim: this is host networking, not FLUTE's
-    // own behaviour, so only applied when the source is IPv4 (the only case this project's own
-    // deployments use).
-    if (_source_address->is_v4()) {
-      _socket.set_option(boost::asio::ip::multicast::outbound_interface(_source_address->to_v4()));
-    }
-  }
+  configure_socket();
 
   // Caller-supplied FEC OTI selects the scheme; otherwise Compact No-Code.
   if (content_fec_oti.has_value() && content_fec_oti->encoding_id != FecScheme::CompactNoCode) {
@@ -656,6 +670,43 @@ Transmitter::Transmitter ( const std::string& destination_address, short port,
   }
 }
 
+/* What the socket is set up with, when it is opened: for the constructor, and for the setter of the tunnel endpoint that opens it again. */
+auto Transmitter::configure_socket() -> void
+{
+  _socket.set_option(boost::asio::ip::multicast::enable_loopback(true));
+  _socket.set_option(boost::asio::ip::udp::socket::reuse_address(true));
+
+  /* The un-tunnelled carriage sends straight to the announced destination, usually a multicast
+     group, and that send has to originate from the configured source address or a receiver
+     filtering on the announced source (an SDP a=source-filter, say) never matches it.
+
+     Not under a tunnel. There the source address is the inner header's source, written by
+     create_ip_hdr(), and need not name a local interface at all: the encapsulated source may be the
+     application provider's while this sender sits on another network. Binding the socket to it would
+     fail in that case, and otherwise steers the outer datagram by an address that does not govern
+     it. The outer datagram is left to normal routing, which is what the any address gives. */
+  if (_source_address && !_tunnel_endpoint) {
+    _socket.bind(boost::asio::ip::udp::endpoint(_source_address.value(),0));
+    // bind() only sets the packet's claimed source address; it does not choose which interface a
+    // multicast send actually goes out on. Without IP_MULTICAST_IF (boost's outbound_interface),
+    // the kernel picks the default route's interface for every multicast send regardless of the
+    // bound source (confirmed live: `ip route get <group>` with no source hint resolves to the
+    // machine's default-route interface, not the one implied by _source_address; the same query
+    // with `from <_source_address>` resolves correctly, which is what a bound send does NOT
+    // consult for multicast). code-derived, no spec claim: this is host networking, not FLUTE's
+    // own behaviour, so only applied when the source is IPv4 (the only case this project's own
+    // deployments use).
+    if (_source_address->is_v4()) {
+      _socket.set_option(boost::asio::ip::multicast::outbound_interface(_source_address->to_v4()));
+    }
+  }
+
+  // A socket opened again keeps the marking of the session.
+  if (_traffic_class) {
+    mark_socket(_traffic_class);
+  }
+}
+
 Transmitter::~Transmitter() = default;
 
 auto Transmitter::udp_tunnel_address(const boost::asio::ip::udp::endpoint &new_tunnel_endpoint) -> Transmitter&
@@ -675,25 +726,31 @@ auto Transmitter::udp_tunnel_address(const std::optional<boost::asio::ip::udp::e
 
 auto Transmitter::udp_tunnel_address(std::optional<boost::asio::ip::udp::endpoint> &&new_tunnel_endpoint) -> Transmitter&
 {
-  if (!!_tunnel_endpoint == !!new_tunnel_endpoint) {
-    /* change existing tunnel */
-    if (_tunnel_endpoint) _tunnel_endpoint = new_tunnel_endpoint;
-  } else if (_tunnel_endpoint) {
-    /* removing tunnel */
-    _max_payload += ip_header_length(_endpoint.address().is_v6()) + // IP header, v4 or v6
-                    8; // UDP header
-    _tunnel_endpoint = std::nullopt;
-  } else {
-    /* new tunnel */
-    _tunnel_endpoint = std::move(new_tunnel_endpoint);
-    _max_payload -= ip_header_length(_endpoint.address().is_v6()) + // IP header, v4 or v6
-                    8; // UDP header
+  // Refused before anything is changed, as is a tunnel endpoint that cannot be reached.
+  check_tunnel_source(new_tunnel_endpoint, _source_address, _endpoint);
+  boost::asio::ip::address new_local_address;
+  if (new_tunnel_endpoint) {
+    boost::asio::ip::udp::socket local_socket(_io_context, new_tunnel_endpoint.value().protocol());
+    local_socket.connect(new_tunnel_endpoint.value());
+    new_local_address = local_socket.local_endpoint().address();
   }
 
+  // The socket is the one the outer datagram is sent on, so it is opened again for the family of the tunnel endpoint when that changes.
+  // Basis: 3GPP TS 29.571 V19.8.0, clause 5.2.4.22.
+  // The send path uses the socket and the tunnel endpoint under the same lock.
+  const std::lock_guard<std::mutex> socket_guard(_socket_mutex);
+  _tunnel_endpoint = std::move(new_tunnel_endpoint);
   if (_tunnel_endpoint) {
-    boost::asio::ip::udp::socket local_socket(_io_context, _tunnel_endpoint.value().protocol());
-    local_socket.connect(_tunnel_endpoint.value());
-    _tunnel_local_address = local_socket.local_endpoint().address();
+    _tunnel_local_address = new_local_address;
+  }
+  _max_payload = symbol_room(_mtu, _endpoint.address().is_v6(), _tunnel_endpoint);
+
+  const auto protocol = _tunnel_endpoint ? _tunnel_endpoint->protocol() : _endpoint.protocol();
+  if (socket_domain(_socket.native_handle()) != protocol.family()) {
+    boost::system::error_code ignored;
+    _socket.close(ignored);
+    _socket.open(protocol);
+    configure_socket();
   }
   return *this;
 }
@@ -722,6 +779,7 @@ auto Transmitter::endpoint(boost::asio::ip::udp::endpoint &&destination) -> Tran
 
 auto Transmitter::source_address(const std::optional<boost::asio::ip::address> &source_address) -> Transmitter&
 {
+  check_tunnel_source(_tunnel_endpoint, source_address, _endpoint);
   _source_address = source_address;
   /* The un-tunnelled carriage sends straight to the announced destination, usually a multicast
      group, and that send has to originate from the configured source address or a receiver
@@ -745,6 +803,7 @@ auto Transmitter::source_address(const std::optional<boost::asio::ip::address> &
 
 auto Transmitter::source_address(std::optional<boost::asio::ip::address> &&source_address) -> Transmitter&
 {
+  check_tunnel_source(_tunnel_endpoint, source_address, _endpoint);
   _source_address = std::move(source_address);
   /* The un-tunnelled carriage sends straight to the announced destination, usually a multicast
      group, and that send has to originate from the configured source address or a receiver
@@ -772,23 +831,26 @@ auto Transmitter::traffic_class(uint8_t traffic_class) -> Transmitter&
   // Basis: 3GPP TS 29.581 V19.3.0, Table 6.1.6.2.4-1.
   const uint8_t marking = traffic_class & 0xFC;
 
+  // The socket is opened again when the tunnel endpoint changes its family, which is done under this lock.
+  const std::lock_guard<std::mutex> socket_guard(_socket_mutex);
+  mark_socket(marking);
+  _traffic_class = marking;
+  return *this;
+}
+
+auto Transmitter::mark_socket(uint8_t marking) -> void
+{
   /* The socket is the one the datagram is sent on: the outer datagram of a tunnel, or the datagram to the destination when
      there is none. Its family decides the option; the descriptor is used as it is, so that this may be called while the
      io_context sends. */
   const int descriptor = _socket.native_handle();
-  int domain = 0;
-  socklen_t length = sizeof(domain);
-  if (::getsockopt(descriptor, SOL_SOCKET, SO_DOMAIN, &domain, &length) != 0) {
-    throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()), "traffic_class");
-  }
+  const int domain = socket_domain(descriptor);
   const int value = marking;
   const int result = domain == AF_INET6 ? ::setsockopt(descriptor, IPPROTO_IPV6, IPV6_TCLASS, &value, sizeof(value))
                                         : ::setsockopt(descriptor, IPPROTO_IP, IP_TOS, &value, sizeof(value));
   if (result != 0) {
     throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()), "traffic_class");
   }
-  _traffic_class = marking;
-  return *this;
 }
 
 auto Transmitter::enable_ipsec(uint32_t spi, const std::string& key, const std::string& auth_key) -> void
@@ -1201,6 +1263,8 @@ auto Transmitter::send_next_packet() -> void
 
          A receiver that joins the announced destination directly is served by not configuring a
          tunnel. Completion is tracked from whichever single send is issued. */
+      // The socket and the tunnel endpoint are changed together by udp_tunnel_address(), under this lock.
+      const std::lock_guard<std::mutex> socket_guard(_socket_mutex);
       if (_tunnel_endpoint) {
         /* The completion handler owns the encapsulated buffer through this shared_ptr, so it
            outlives the asynchronous send. A raw new[] freed straight after issuing the send would
@@ -1355,6 +1419,7 @@ auto Transmitter::send_close_session_packet() -> void
   }
 
   /* One carriage or the other, as in send_next_packet(); the clause is quoted there. */
+  const std::lock_guard<std::mutex> socket_guard(_socket_mutex);
   if (_tunnel_endpoint) {
     const size_t ip_hdr_len = ip_header_length(_endpoint.address().is_v6());
     const size_t data_size = packet->size() + ip_hdr_len + 8 /* UDP header */;

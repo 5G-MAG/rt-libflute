@@ -73,6 +73,7 @@ add_flute_test_executable(flute_8880d0636e44_first_packet_tests test_8880d0636e4
 add_flute_test_executable(flute_f3a52c4e7ab0_unicast_object_tests test_f3a52c4e7ab0_unicast_object.cpp "f3a52c4e7ab0_unicast_object:")
 add_flute_test_executable(flute_receiver_tunnel_tests test_receiver_tunnel.cpp "e2e:receiver_tunnel:")
 add_flute_test_executable(flute_ipsec_tests test_ipsec.cpp "ipsec:")
+add_flute_test_executable(flute_2f47db13a5f6_tunnel_family_tests test_2f47db13a5f6_tunnel_family.cpp "2f47db13a5f6_tunnel_family:")
 add_flute_test_executable(flute_example_tests test_examples.cpp "examples:")
 # The example tests drive the real flute-receiver program, so they need it built and its path.
 add_dependencies(flute_example_tests flute-receiver)
