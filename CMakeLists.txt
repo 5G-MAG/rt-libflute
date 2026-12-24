@@ -51,7 +51,7 @@ endif()
 target_sources(flute
   PRIVATE
   src/Receiver.cpp src/Transmitter.cpp src/AlcPacket.cpp src/File.cpp src/EncodingSymbol.cpp src/FileDeliveryTable.cpp src/IpSec.cpp src/WallClock.cpp
-  src/fec/GF2LinearSystem.cpp src/fec/RaptorCodec.cpp
+  src/fec/GF2LinearSystem.cpp src/fec/RaptorCodec.cpp src/fec/PacketFec.cpp
     utils/base64.cpp
   PUBLIC
     include/Receiver.h include/Transmitter.h include/File.h include/WallClock.h
