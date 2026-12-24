@@ -144,6 +144,33 @@ File::~File()
 
 auto File::put_symbol( const EncodingSymbol& symbol ) -> void
 {
+  put_symbol_of_block(symbol);
+  check_recovery_possible(symbol);
+}
+
+auto File::check_recovery_possible( const EncodingSymbol& symbol ) -> void
+{
+  /* Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.3.4. */
+  const auto sbn = static_cast<uint16_t>(symbol.source_block_number());
+  uint32_t& seen = _esi_seen[sbn];
+  if (symbol.id() + 1 > seen) seen = symbol.id() + 1;
+  if (!_meta.fec_redundancy_level || !is_raptor_family() || _complete || _recovery_impossible.load()) return;
+
+  const auto block = _source_blocks.find(sbn);
+  const auto codec = _raptor_codecs.find(sbn);
+  if (block == _source_blocks.end() || codec == _raptor_codecs.end() || block->second.complete || codec->second->can_decode()) return;
+  const auto k = static_cast<uint32_t>(block->second.symbols.size());
+  const auto total = k + static_cast<uint32_t>(std::ceil(static_cast<double>(k) * static_cast<double>(*_meta.fec_redundancy_level) / 100.0));
+  const uint32_t remaining = total > seen ? total - seen : 0;
+  if (codec->second->symbols_needed() > remaining) {
+    spdlog::debug("File TOI {} cannot be recovered: block {} lacks {} symbols and at most {} are still to be sent", _meta.toi, sbn,
+                  codec->second->symbols_needed(), remaining);
+    _recovery_impossible = true;
+  }
+}
+
+auto File::put_symbol_of_block( const EncodingSymbol& symbol ) -> void
+{
   // Bounds must be ">=", not ">": a valid source-block number is
   // 0.._source_blocks.size()-1, so SBN == size() is already out of range and
   // indexing with it below would be undefined behaviour. Throw a std::exception

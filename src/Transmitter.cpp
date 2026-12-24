@@ -470,6 +470,17 @@ const std::optional<uint32_t> &Transmitter::FileDescription::get_repair_limit_pe
   return _file_entry.repair_limit_percentage;
 }
 
+Transmitter::FileDescription &Transmitter::FileDescription::set_fec_redundancy_level(const std::optional<uint32_t> &level)
+{
+  _file_entry.fec_redundancy_level = level;
+  return *this;
+}
+
+const std::optional<uint32_t> &Transmitter::FileDescription::get_fec_redundancy_level() const
+{
+  return _file_entry.fec_redundancy_level;
+}
+
 Transmitter::FileDescription &Transmitter::FileDescription::merge_fec_oti(const FecOti &fec_oti)
 {
   if (static_cast<unsigned>(_file_entry.fec_oti.encoding_id) == 0) {

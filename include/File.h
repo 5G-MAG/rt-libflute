@@ -166,6 +166,7 @@ namespace LibFlute {
         // incomplete; EXT_FTI carries none of it.
         _meta.repair_start = fdt_entry.repair_start;
         _meta.repair_limit_percentage = fdt_entry.repair_limit_percentage;
+        _meta.fec_redundancy_level = fdt_entry.fec_redundancy_level;
       };
 
      /**
@@ -304,6 +305,21 @@ namespace LibFlute {
       */
       std::vector<uint32_t> missing_symbol_esis() const;
 
+     /**
+      *  Whether the symbols received so far, with all the symbols that the sender is still to send, can no longer recover the object.
+      *
+      *  Known only where the FDT Instance gives File@FEC-Redundancy-Level (meta().fec_redundancy_level) and the object is Raptor
+      *  encoded, the scheme that has repair symbols; false otherwise, and for a complete object. For a source block of k source
+      *  symbols the sender transmits k symbols and ceil(k * level / 100) repair symbols more, each once and in the order of its
+      *  Encoding Symbol Identifier. The block cannot be recovered when the independent symbols it still lacks outnumber the symbols
+      *  that have not been sent yet, which are those after the highest identifier seen. A sender that repeats the object (a
+      *  carousel) sends them again, so for such a session the answer holds for this transmission of the object only. The verdict is
+      *  worked out as each symbol arrives, so it can be read from another thread while the object is being received.
+      *
+      *  Basis: 3GPP TS 26.517 V19.3.0, clause 6.2.4.3.4.
+      */
+      bool recovery_impossible() const { return _recovery_impossible.load(); };
+
     private:
       void calculate_partitioning();
       // have_source_data: true from the transmit-side constructors (the
@@ -326,6 +342,9 @@ namespace LibFlute {
 
       // Raptor, receive side: once the block's decoder can decode, fill in the source symbols that never arrived.
       void raptor_fill_missing_from_decoder(FecBlockCodec& codec, SourceBlock& block);
+      // put_symbol() as it was before recovery_impossible(); the verdict is updated by put_symbol() after it
+      void put_symbol_of_block(const EncodingSymbol& symbol);
+      void check_recovery_possible(const EncodingSymbol& symbol);
       void check_source_block_completion(uint16_t source_block_number, SourceBlock& block);
       void check_file_completion();
 
@@ -376,6 +395,9 @@ namespace LibFlute {
       std::map<uint16_t, std::map<uint32_t, std::vector<uint8_t>>> _raptor_repair_data;
 
       std::map<uint16_t, SourceBlock> _source_blocks;
+      // receive side: for each source block, one more than the highest Encoding Symbol Identifier received (see recovery_impossible())
+      std::map<uint16_t, uint32_t> _esi_seen;
+      std::atomic<bool> _recovery_impossible{false};
 
       bool _complete = false;;
 

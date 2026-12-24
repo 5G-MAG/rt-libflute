@@ -345,7 +345,7 @@ bool LibFlute::FileDeliveryTable::FileEntry::operator==(const LibFlute::FileDeli
          cache_control.cache_expires == other.cache_control.cache_expires && content_location == other.content_location &&
          content_md5 == other.content_md5 && content_type == other.content_type && content_encoding == other.content_encoding &&
          etag == other.etag && repair_start == other.repair_start &&
-         repair_limit_percentage == other.repair_limit_percentage;
+         repair_limit_percentage == other.repair_limit_percentage && fec_redundancy_level == other.fec_redundancy_level;
 }
 
 LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, FecOti fec_oti, FdtNamespace fdt_namespace,
@@ -680,6 +680,20 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
       }
     }
 
+    /* FEC-Redundancy-Level, TS 26.346 V19.3.0 clause 7.2.16: an xs:unsignedInt of the mbms2012 namespace (clause 7.2.10.2). A value that is
+       not one is ignored with a warning, like the repair attributes above. */
+    std::optional<uint32_t> fec_redundancy_level;
+    val = file_ns.findAttribute(file, "FEC-Redundancy-Level", mbms2012_ns);
+    if (val == nullptr) {
+      val = file_ns.findAttribute(file, "FEC-Redundancy-Level", fdt_ns);
+    }
+    if (val != nullptr) {
+      fec_redundancy_level = parse_xs_unsigned_int(val->Value());
+      if (!fec_redundancy_level) {
+        spdlog::warn("Ignoring FEC-Redundancy-Level \"{}\" on File TOI {}: not an xs:unsignedInt", val->Value(), toi);
+      }
+    }
+
     // File optional elements
 
     bool no_cache = false;
@@ -755,7 +769,8 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
       content_encoding,
       mbms2012_file_etag,
       repair_start,
-      repair_limit_percentage
+      repair_limit_percentage,
+      fec_redundancy_level
     };
     _file_entries.push_back(fe);
   }
@@ -1073,6 +1088,11 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
     if (file.repair_limit_percentage) {
       f->SetAttribute(profiled_schema ? "Repair-Limit-Percentage" : "mbms2025:Repair-Limit-Percentage",
                       static_cast<unsigned>(*file.repair_limit_percentage));
+    }
+    /* The profile that clause L.4.4 describes keeps FEC-Redundancy-Level out of the FDT, so only a session outside it carries the level of
+       FEC redundancy of an object. Basis: 3GPP TS 26.346 V19.3.0, clauses L.4.4 and 7.2.16. */
+    if (file.fec_redundancy_level && !is_3gpp(_profile)) {
+      f->SetAttribute("mbms2012:FEC-Redundancy-Level", static_cast<unsigned>(*file.fec_redundancy_level));
     }
     /* FileType's own Expires attribute, use="optional" in the annex L.6.1 profiled schema, so it
        is emitted only when the caller set one and omitted otherwise. It was never emitted before,

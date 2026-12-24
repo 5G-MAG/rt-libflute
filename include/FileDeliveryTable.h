@@ -131,6 +131,9 @@ namespace LibFlute {
         std::optional<std::chrono::system_clock::time_point> repair_start;
         /// File@Repair-Limit-Percentage: the most unicast repairs a client may attempt over the last 100 objects
         std::optional<uint32_t> repair_limit_percentage;
+        /// File@FEC-Redundancy-Level (mbms2012:FEC-Redundancy-Level): the level of FEC redundancy, as a percentage, used for the delivery of
+        /// this transmission object. Absent when the FDT Instance did not carry it.
+        std::optional<uint32_t> fec_redundancy_level;
 
         bool operator==(const FileEntry &other) const;
         bool operator!=(const FileEntry &other) const { return !(*this == other); };

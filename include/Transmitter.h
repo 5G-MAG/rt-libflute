@@ -374,6 +374,22 @@ namespace LibFlute {
         */
         const std::optional<uint32_t> &get_repair_limit_percentage() const;
 
+       /**
+        *  Set File@FEC-Redundancy-Level, the level of FEC redundancy in percent that is used for the delivery of the object
+        *
+        *  Written to the FDT only outside the 3GPP profile, which does not carry it, and not carried when unset. It describes the
+        *  redundancy that the sender applies; it does not set it. Basis: 3GPP TS 26.346 V19.3.0, clauses 7.2.16 and L.4.4.
+        *
+        *  @param level The percentage, or std::nullopt to remove the attribute
+        *  @return this file description
+        */
+        FileDescription &set_fec_redundancy_level(const std::optional<uint32_t> &level);
+
+       /**
+        *  Get File@FEC-Redundancy-Level
+        */
+        const std::optional<uint32_t> &get_fec_redundancy_level() const;
+
       protected:
         friend class Transmitter;
        /**
