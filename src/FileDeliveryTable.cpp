@@ -697,24 +697,33 @@ LibFlute::FileDeliveryTable::FileDeliveryTable(uint32_t instance_id, char* buffe
     }
 
     std::optional<uint64_t> cache_expires = std::nullopt;
+    /* The profiled schema declares Cache-Control and its children in the namespace of the FDT Instance, the extended schema as mbms2007:, so both are read.
+       Basis: 3GPP TS 26.346 V19.3.0, clause L.6.1. */
     auto cc = file_ns.findChildElement(file, "Cache-Control", mbms2007_ns);
+    if (cc == nullptr) {
+      cc = file_ns.findChildElement(file, "Cache-Control", fdt_ns);
+    }
     if (cc) {
       XMLNamespaces cc_ns(cc, file_ns);
+      auto cc_child = [&](const std::string &name) {
+        auto child = cc_ns.findChildElement(cc, name, mbms2007_ns);
+        return child != nullptr ? child : cc_ns.findChildElement(cc, name, fdt_ns);
+      };
 
-      // mbms2007:Cache-Control optional elements
+      // Cache-Control optional elements
 
-      auto no_cache_elem = cc_ns.findChildElement(cc, "no-cache", mbms2007_ns);
+      auto no_cache_elem = cc_child("no-cache");
       if (no_cache_elem) {
         no_cache = true;
       }
 
-      //auto max_stale_elem = cc_ns.findChildElement(cc, "max-stale", mbms2007_ns);
+      //auto max_stale_elem = cc_child("max-stale");
       //if (max_stale_elem) {
       //  max_stale = true;
       //}
 
-      auto expires_elem = cc_ns.findChildElement(cc, "Expires", mbms2007_ns);
-      if (expires_elem) {
+      auto expires_elem = cc_child("Expires");
+      if (expires_elem && expires_elem->GetText() != nullptr) {
         cache_expires = strtoul(expires_elem->GetText(), nullptr, 0);
       }
     }
@@ -1071,9 +1080,11 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
        wire. Distinct from the cache directive below. */
     if (file.expires) f->SetAttribute("Expires", std::to_string(file.expires).c_str());
     if (file.cache_control.no_cache || file.cache_control.cache_expires) {
-      auto cc = doc.NewElement("mbms2007:Cache-Control");
+      /* The profiled schema declares Cache-Control and its children in the namespace of the FDT Instance, so they are written unprefixed there.
+         Basis: 3GPP TS 26.346 V19.3.0, clause L.6.1. */
+      auto cc = doc.NewElement(profiled_schema ? "Cache-Control" : "mbms2007:Cache-Control");
       if (file.cache_control.no_cache) {
-        auto noc = doc.NewElement("mbms2007:no-cache");
+        auto noc = doc.NewElement(profiled_schema ? "no-cache" : "mbms2007:no-cache");
         noc->SetText("true");
         cc->InsertEndChild(noc);
       } else {
@@ -1082,7 +1093,7 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
            of no-cache, max-stale and Expires, and its Expires is a caching directive, while
            FileType's Expires attribute says when the file itself stops being valid. Taking this
            from file.expires made the emitted directive whatever the file expiry happened to be. */
-        auto exp = doc.NewElement("mbms2007:Expires");
+        auto exp = doc.NewElement(profiled_schema ? "Expires" : "mbms2007:Expires");
         exp->SetText(std::to_string(file.cache_control.cache_expires.value()).c_str());
         cc->InsertEndChild(exp);
       }
