@@ -248,7 +248,7 @@ ctest -R '^e2e:' --verbose
 
 ### Documentation
 
-The source code documentation is at https://5g-mag.github.io/rt-libflute/
+The source code documentation is generated from the source with Doxygen: run `doxygen Doxyfile` in the repository root and open `html/index.html`.
 
 ## Contributing
 
