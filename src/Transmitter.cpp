@@ -884,6 +884,13 @@ auto Transmitter::seconds_since_epoch() -> uint64_t
   return WallClock::ntp_seconds_now();
 }
 
+auto Transmitter::fdt_wrapper(fdt_wrapper_t wrapper) -> Transmitter&
+{
+  std::lock_guard<std::recursive_mutex> fdt_guard(_fdt_mutex);
+  _fdt_wrapper = std::move(wrapper);
+  return *this;
+}
+
 auto Transmitter::send_fdt() -> void {
   std::lock_guard<std::recursive_mutex> fdt_guard(_fdt_mutex);
   if (_fdt->file_entries().empty()) return;
@@ -912,10 +919,25 @@ auto Transmitter::send_fdt() -> void {
     }
   } else {
     _fdt->set_expires(seconds_since_epoch() + _fdt_repeat_interval * 2);
+    std::string serialised = _fdt->to_string();
+    if (_fdt_wrapper) {
+      /* An FDT Instance that is to be protected goes out wrapped or not at all.
+         Basis: 3GPP TS 33.246 V19.0.0, clause 6.6.3.2. */
+      try {
+        serialised = _fdt_wrapper(serialised);
+      } catch (const std::exception& ex) {
+        spdlog::error("FDT instance {} is not sent: wrapping it failed: {}", instance_id, ex.what());
+        return;
+      }
+      if (serialised.empty()) {
+        spdlog::error("FDT instance {} is not sent: the wrapper of the FDT made nothing of it", instance_id);
+        return;
+      }
+    }
     // Store into the member, not a local - see _fdt_string_storage's own doc
     // comment: the File below only keeps a raw pointer into this buffer, and
     // that pointer is read later, asynchronously, by send_next_packet().
-    _fdt_string_storage = _fdt->to_string();
+    _fdt_string_storage = std::move(serialised);
     _fdt_serialised_instance_id = instance_id;
   }
   // The FDT itself always goes out as Compact No-Code, regardless of what

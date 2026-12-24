@@ -19,6 +19,7 @@
 #include <boost/bind/bind.hpp>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <queue>
 #include <string>
 #include <map>
@@ -820,6 +821,27 @@ namespace LibFlute {
       Transmitter &fdt_repeat_interval(unsigned seconds);
 
      /**
+      *  The function that makes the octets of an FDT Instance into the octets that are sent as the object of TOI 0.
+      */
+      using fdt_wrapper_t = std::function<std::string(const std::string&)>;
+
+     /**
+      *  Set a function that wraps each FDT Instance before it is sent.
+      *
+      *  The function is given the XML of the FDT Instance and returns the octets that are sent as the FDT object of TOI 0 in
+      *  its place, as when 3GPP TS 33.246 clause 6.6.3.2 has the FDT of a protected download session wrapped in a DCF of its
+      *  own (see MbmsDownloadProtection). It is called once for each FDT Instance that is made; a repeat of an instance sends
+      *  the octets that were made the first time, so that a receiver that combines the symbols of one instance gets one object.
+      *  Whatever it returns is the length of the FDT object. An FDT Instance for which it throws, or returns nothing, is not
+      *  sent (an FDT that is meant to be protected is not sent unprotected), and the error is logged.
+      *
+      *  Applies from the next FDT Instance that is made. An empty function, the default, sends the XML as it is.
+      *
+      *  @param wrapper The function that wraps the XML of an FDT Instance
+      */
+      Transmitter &fdt_wrapper(fdt_wrapper_t wrapper);
+
+     /**
       * Activate the FLUTE session
       *
       * If the Transmitter is currently deactivated then the state is set to active and the FLUTE stream will start transmitting.
@@ -945,6 +967,9 @@ namespace LibFlute {
       // is expected to be rare in practice; a fully robust fix would give
       // each File its own copy or ref-counted storage.
       std::string _fdt_string_storage;
+
+      // See fdt_wrapper(). Guarded by _fdt_mutex.
+      fdt_wrapper_t _fdt_wrapper;
 
       // FDT Instance ID whose serialisation _fdt_string_storage currently holds. A repeat of that
       // same instance must re-send those bytes unchanged (see send_fdt()); a different instance
