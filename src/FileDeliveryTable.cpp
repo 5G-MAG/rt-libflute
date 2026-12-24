@@ -1054,7 +1054,9 @@ auto LibFlute::FileDeliveryTable::to_string() const -> std::string {
                                                       file.fec_oti.nof_sub_blocks,
                                                       file.fec_oti.symbol_alignment).c_str());
     }
-    if (!file.etag.empty()) f->SetAttribute("mbms2012:File-ETag", file.etag.c_str());
+    /* The profiled schema declares File-ETag as an attribute without a namespace, so it is written without the mbms2012: prefix there.
+       Basis: 3GPP TS 26.346 V19.3.0, clause L.6.1. */
+    if (!file.etag.empty()) f->SetAttribute(profiled_schema ? "File-ETag" : "mbms2012:File-ETag", file.etag.c_str());
     if (file.repair_start) {
       f->SetAttribute(profiled_schema ? "Repair-Start" : "mbms2025:Repair-Start",
                       format_xs_datetime(*file.repair_start).c_str());
