@@ -82,3 +82,4 @@ add_flute_test_executable(flute_example_tests test_examples.cpp "examples:")
 # The example tests drive the real flute-receiver program, so they need it built and its path.
 add_dependencies(flute_example_tests flute-receiver)
 target_compile_definitions(flute_example_tests PRIVATE FLUTE_RECEIVER_BIN="$<TARGET_FILE:flute-receiver>")
+add_flute_test_executable(flute_07e4c5643a83_mbms_download_protection_tests test_07e4c5643a83_mbms_download_protection.cpp "07e4c5643a83_mbms_download_protection:")

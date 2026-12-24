@@ -50,11 +50,11 @@ endif()
 
 target_sources(flute
   PRIVATE
-  src/Receiver.cpp src/Transmitter.cpp src/AlcPacket.cpp src/File.cpp src/EncodingSymbol.cpp src/FileDeliveryTable.cpp src/IpSec.cpp src/WallClock.cpp
+  src/Receiver.cpp src/Transmitter.cpp src/AlcPacket.cpp src/File.cpp src/EncodingSymbol.cpp src/FileDeliveryTable.cpp src/IpSec.cpp src/WallClock.cpp src/MbmsDownloadProtection.cpp
   src/fec/GF2LinearSystem.cpp src/fec/RaptorCodec.cpp src/fec/PacketFec.cpp
     utils/base64.cpp
   PUBLIC
-    include/Receiver.h include/Transmitter.h include/File.h include/WallClock.h
+    include/Receiver.h include/Transmitter.h include/File.h include/WallClock.h include/MbmsDownloadProtection.h
   )
 target_include_directories(flute
   PUBLIC
